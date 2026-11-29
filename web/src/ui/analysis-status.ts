@@ -44,11 +44,13 @@ export function insightsSentence(source: InferenceSourceTag, sentToCloud: boolea
   if (source === 'ON_DEVICE') {
     return 'Insights ran on this device.';
   }
-  if (sentToCloud || source === 'IN_CLOUD') {
+  if (source === 'IN_CLOUD') {
     return 'Cloud insights used the redacted aggregate.';
   }
   if (source === 'RULES') {
-    return 'Insights were written on this device from local rules.';
+    return sentToCloud
+      ? 'The insights prompt reached the cloud. The app used a local template.'
+      : 'Insights were written on this device from local rules.';
   }
   return 'Insights were written on this device.';
 }
@@ -63,6 +65,7 @@ export function composeAnalysisCopy(input: {
   sources: readonly InferenceSourceTag[];
   cloudAsk: CloudAskState;
   insightsSentence: string;
+  deliveryUncertain?: boolean;
 }): AnalysisCopy {
   if (input.count === 0) {
     return {
@@ -83,12 +86,13 @@ export function composeAnalysisCopy(input: {
       ? 'Sorted in the cloud after you agreed. The text was redacted.'
       : 'Sorted on this device.';
   const delivery = input.cloudAsk === 'sent'
-    ? 'The cloud received the redacted merchant text you previewed.'
+    ? 'Cloud delivery was confirmed for at least one approved prompt.'
     : input.cloudAsk === 'not-asked'
       ? 'Nothing was sent.'
       : '';
   const insight = input.cloudAsk === 'failed' ? '' : input.insightsSentence.trim();
-  const status = [`${input.label}: ${input.count} transactions.`, how, delivery, insight]
+  const uncertainty = input.deliveryUncertain ? 'Some cloud requests have unconfirmed delivery.' : '';
+  const status = [`${input.label}: ${input.count} transactions.`, how, delivery, uncertainty, insight]
     .filter((part) => part.length > 0)
     .join(' ');
   const alert = input.cloudAsk === 'failed' ? CLOUD_FAILED_ALERT : null;

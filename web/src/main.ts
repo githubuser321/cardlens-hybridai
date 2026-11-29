@@ -1,9 +1,11 @@
 import {
   analyzeTransactions,
+  prepareCategorization,
   type AnalyzedTransaction,
   type MerchantModel,
 } from './analyze/categorize';
-import { createGatedModel } from './analyze/gated-model';
+import type { TextModel } from './analyze/gated-model';
+import { createApprovedModel } from './analyze/approved-model';
 import { firebaseHybridInsightsModel, firebaseOnDeviceInsightsModel } from './analyze/firebase-insights';
 import { firebaseHybridMerchantModel, firebaseOnDeviceMerchantModel } from './analyze/firebase-model';
 import { resetCloudWarn, warnCloudFailure } from './app-check-binding';
@@ -23,8 +25,8 @@ import {
   shouldNag,
   writeOnboardingPrefs,
 } from './device/prefs';
-import { CLOUD_FAILED_ALERT, safeTechnicalDetail } from './compliance/cloud-outcome';
-import { UserFacingError } from './compliance/errors';
+import { CLOUD_FAILED_ALERT, safeTechnicalDetail, type Delivery } from './compliance/cloud-outcome';
+import { CloudNotSentError, IMAGE_NOT_SENT_MESSAGE, UNCONSENTED_CLOUD_MESSAGE, UserFacingError } from './compliance/errors';
 import { parseCloudFallback } from './compliance/cloud-gate';
 import {
   appCheckDecision,
@@ -48,7 +50,7 @@ import { collectStatementLines, pageNeedsScan } from './scan/collect';
 import { firebaseHybridScanModel, firebaseOnDeviceScanModel } from './scan/firebase-scan';
 import { runScanWithConsent } from './scan/gated-scan';
 import { imageFileToScan, isImageFile, scanImagePreviewUrl, type ScanImage } from './scan/image';
-import { presentScanFailure, scanBlockedMessage } from './scan/policy';
+import { scanBlockedMessage } from './scan/policy';
 import { buildScanPrompt, parseScanLinesResponse } from './scan/prompt';
 import { formatInferenceSource } from './inference-source';
 import { cloudAskFrom, composeAnalysisCopy, insightsSentence } from './ui/analysis-status';
@@ -71,7 +73,7 @@ import {
   devCloudFailureRequested,
   type CloudSendSession,
 } from './ui/cloud-send';
-import { createDemoEntry, openCloudImprovement, wireDemoEntry } from './ui/demo-entry';
+import { createDemoEntry, wireDemoEntry } from './ui/demo-entry';
 import { openSortPopover } from './ui/source-badge';
 import { isDemoStatementFile, setDemoStatementLink } from './ui/demo-statement-link';
 import { bindAppNav, focusUploadZone, showResultsView } from './ui/router';
@@ -173,6 +175,7 @@ let deviceAvailability: DeviceAvailability = 'unknown';
 let onboardingFrozen = false;
 let lastAnalysisLines: string[] | null = null;
 let lastAnalysisLabel = '';
+let cloudAnalysisRunning = false;
 
 paintDevChrome();
 showBanner(currentAccess().banner);
@@ -436,11 +439,15 @@ async function transcribe(image: ScanImage, label: string): Promise<string[]> {
       : gate.enabled
         ? scanBlockedMessage({ configured: true, online, allowCloud: true })
         : scanBlockedMessage({ configured: true, online, allowCloud: false, regionBlocked: true });
+  let delivery: Delivery = 'local';
+  let source: ReturnType<typeof formatInferenceSource> = 'UNKNOWN';
   try {
     const outcome = await runScanWithConsent({
       onDevice: () => firebaseOnDeviceScanModel().generateContent({ prompt, image }),
       openHybrid: async () => {
+        delivery = 'failed-before-send';
         const model = await firebaseHybridScanModel();
+        delivery = 'unknown';
         return model.generateContent({ prompt, image });
       },
       regionAllowed: gate.regionAllowed,
@@ -448,46 +455,52 @@ async function transcribe(image: ScanImage, label: string): Promise<string[]> {
       blockedMessage,
       requestConsent: () => compliance.requestImageConsent(preview),
     });
-    const source = formatInferenceSource(outcome.inferenceSource);
+    source = formatInferenceSource(outcome.inferenceSource);
+    delivery = outcome.sentToCloud ? 'sent' : source === 'ON_DEVICE' ? 'local' : 'unknown';
+    const lines = parseScanLinesResponse(outcome.text);
     record({
       purpose: 'scan',
       inferenceSource: source,
       sentToCloud: outcome.sentToCloud,
+      delivery,
       report: { findings: [], total: 0 },
       payloadText,
       note: outcome.sentToCloud
         ? 'Scanned image sent to the cloud after you agreed. It cannot be text-redacted. It was not retried.'
-        : 'Scanned image stayed on device. It was not sent to the cloud.',
+        : delivery === 'local' ? 'Scanned image stayed on this device.' : 'Scan delivery could not be confirmed.',
       imagePreviewUrl: preview,
     });
-    return parseScanLinesResponse(outcome.text);
+    return lines;
   } catch (error) {
-    const shown = presentScanFailure(error, prompt);
+    let message = 'The scan could not be read. Try a text PDF, or try again later.';
+    if (error instanceof CloudNotSentError) {
+      delivery = error.message === IMAGE_NOT_SENT_MESSAGE ? 'declined'
+        : error.message === UNCONSENTED_CLOUD_MESSAGE ? 'sent' : 'blocked';
+      message = error.message;
+    } else if (delivery === 'unknown') {
+      message = 'The scan could not be read. Cloud delivery could not be confirmed.';
+    } else if (delivery === 'sent') {
+      message = 'The image was sent to the cloud, but the response could not be read.';
+    }
     record({
       purpose: 'scan',
-      inferenceSource: 'UNKNOWN',
-      sentToCloud: false,
+      inferenceSource: source,
+      sentToCloud: delivery === 'sent',
+      delivery,
       report: { findings: [], total: 0 },
       payloadText,
-      note: shown.message,
+      note: message,
       imagePreviewUrl: preview,
     });
-    throw new UserFacingError(shown.message, shown.detail);
+    throw new UserFacingError(message);
   }
 }
 
 async function improveWithCloud(): Promise<void> {
-  if (cloudSend?.phase() === 'pending') {
+  if (cloudAnalysisRunning || !lastAnalysisLines?.length) {
     return;
   }
-  await openCloudImprovement({
-    lines: lastAnalysisLines,
-    ask: (preview) => compliance.requestTextConsent(preview),
-    run: () => sendCloudAnalysis(),
-  });
-}
-
-async function sendCloudAnalysis(): Promise<void> {
+  cloudAnalysisRunning = true;
   resetCloudWarn();
   const ticket = cloudSend?.startPending() ?? 0;
   try {
@@ -497,11 +510,10 @@ async function sendCloudAnalysis(): Promise<void> {
       return;
     }
     cloudSend?.succeed(ticket);
-  } catch (error) {
-    const message = error instanceof Error && error.message
-      ? error.message
-      : CLOUD_SEND_ERROR_MESSAGE;
-    cloudSend?.fail(ticket, message);
+  } catch {
+    cloudSend?.fail(ticket, CLOUD_SEND_ERROR_MESSAGE);
+  } finally {
+    cloudAnalysisRunning = false;
   }
 }
 
@@ -537,32 +549,34 @@ async function runAnalysis(lines: readonly string[], label: string, allowCloud =
     const parsed = parseStatementLines(lines);
     const online = isBrowserOnline();
     const access = currentAccess();
-    const gate = compliance.cloudDecision(online);
     showBanner(access.banner);
-    const blockedMessage = gate.message;
-    const model = allowCloud && access.useOnDevice
-      ? guardModel(createGatedModel({
-        onDevice: firebaseOnDeviceMerchantModel(),
-        openHybrid: () => firebaseHybridMerchantModel(),
-        consentGranted: () => compliance.textConsentGranted(),
-        regionAllowed: gate.regionAllowed,
-        cloudFallbackEnabled: gate.cloudFallbackEnabled,
-        blockedMessage,
-        requestConsent: (prompt) => compliance.requestTextConsent(prompt),
-      }), online)
-      : null;
-    const analysis = await analyzeTransactions(parsed, { lines, model });
-    const insightsModel = allowCloud && access.useOnDevice
-      ? guardInsights(createGatedModel({
-        onDevice: firebaseOnDeviceInsightsModel(),
-        openHybrid: () => firebaseHybridInsightsModel(),
-        consentGranted: () => compliance.textConsentGranted(),
-        regionAllowed: gate.regionAllowed,
-        cloudFallbackEnabled: gate.cloudFallbackEnabled,
-        blockedMessage,
-        requestConsent: (prompt) => compliance.requestTextConsent(prompt),
-      }), online)
-      : null;
+    const localReady = !allowCloud && access.useOnDevice && parsed.length > 0
+      && await probeDeviceAvailability(browserAvailabilitySources()) === 'available';
+    const prepared = prepareCategorization(parsed, lines);
+    const approval = {
+      ask: (preview: string) => compliance.requestTextConsent(preview),
+      blockReason: (approved: boolean) => {
+        const gate = compliance.cloudDecision(isBrowserOnline());
+        if (!gate.enabled) return gate.message;
+        const consent = readConsent(localStorage);
+        const session = readSessionConsent(sessionStorage);
+        if (consent.preference === 'never' || session.text === 'off' || (approved && session.text !== 'granted')) {
+          return 'Cloud text analysis is off in Settings.';
+        }
+        return null;
+      },
+    };
+    const model = allowCloud
+      ? createApprovedModel({
+        ...approval,
+        batch: prepared.batches.map((batch) => batch.prompt),
+        openHybrid: firebaseHybridMerchantModel,
+      })
+      : localReady ? guardModel(onlyOnDevice(firebaseOnDeviceMerchantModel()), online) : null;
+    const analysis = await analyzeTransactions(parsed, { lines, model, prepared });
+    const insightsModel = allowCloud && parsed.length > 0
+      ? createApprovedModel({ ...approval, openHybrid: firebaseHybridInsightsModel })
+      : localReady ? guardInsights(onlyOnDevice(firebaseOnDeviceInsightsModel()), online) : null;
     const insights = await createInsights({
       lines,
       aggregates: analysis.aggregates,
@@ -572,20 +586,23 @@ async function runAnalysis(lines: readonly string[], label: string, allowCloud =
       model: insightsModel,
       online,
     });
-    recordAnalysis(analysis, insights);
+    recordAnalysis(analysis, insights, allowCloud);
     currentTransactions = analysis.transactions;
     currentAnomalies = analysis.anomalies;
-    const cloudAsk = cloudAskFrom({
-      outcomes: analysis.calls.map((call) => call.outcome),
-      sentToCloud: analysis.transactions.some((row) => row.inferenceSource === 'IN_CLOUD') || insights.sentToCloud,
-      insightsOutcome: insights.outcome,
-    });
+    const cloudAsk = allowCloud ? cloudAskFrom({
+      outcomes: analysis.calls.map((call) => call.delivery === 'unknown' ? 'failed' : call.outcome),
+      sentToCloud: analysis.calls.some((call) => call.delivery === 'sent') || insights.sentToCloud,
+      insightsOutcome: insights.delivery === 'unknown' ? 'failed' : insights.outcome,
+    }) : 'not-asked';
     const copy = composeAnalysisCopy({
       label: /demo-statement\.pdf/i.test(label) ? 'Demo statement' : label,
       count: parsed.length === 0 ? 0 : analysis.transactions.length,
       sources: analysis.transactions.map((row) => row.inferenceSource),
       cloudAsk,
       insightsSentence: insightsSentence(insights.inferenceSource, insights.sentToCloud),
+      deliveryUncertain: allowCloud && (
+        analysis.calls.some((call) => call.delivery === 'unknown') || insights.delivery === 'unknown'
+      ),
     });
     const cloudDetail = technicalDetails(analysis, insights);
     showDashboard({
@@ -625,10 +642,10 @@ async function runAnalysis(lines: readonly string[], label: string, allowCloud =
     }
     return outcome;
   } catch (error) {
-    const shown = presentError(error);
-    if (allowCloud) {
-      warnCloudSend(shown.detail ? `${shown.message} ${shown.detail}` : shown.message);
-    }
+    const shown = allowCloud
+      ? { message: CLOUD_SEND_ERROR_MESSAGE, detail: null }
+      : presentError(error);
+    if (allowCloud) warnCloudSend(CLOUD_SEND_ERROR_MESSAGE);
     setStatus(pdfStatus, shown.message, 'error', shown.detail);
     if (!dashboard.hidden) {
       setStatus(analysisStatus, shown.message, 'error', shown.detail);
@@ -665,6 +682,7 @@ function showDashboard(view: DashboardView): void {
 function recordAnalysis(
   analysis: Awaited<ReturnType<typeof analyzeTransactions>>,
   insights: Awaited<ReturnType<typeof createInsights>>,
+  allowCloud: boolean,
 ): void {
   if (analysis.calls.length === 0) {
     record({
@@ -681,7 +699,8 @@ function recordAnalysis(
       record({
         purpose: 'categorization',
         inferenceSource: call.inferenceSource,
-        sentToCloud: call.inferenceSource === 'IN_CLOUD',
+        sentToCloud: call.delivery === 'sent',
+        delivery: allowCloud ? call.delivery : 'local',
         report: analysis.report,
         payloadText: call.prompt,
         note: call.detail,
@@ -694,7 +713,8 @@ function recordAnalysis(
     inferenceSource: insights.callSource ?? insights.inferenceSource,
     sentToCloud: insights.sentToCloud,
     report: insights.report,
-    payloadText: insights.payloadText,
+    payloadText: insights.prompt,
+    delivery: allowCloud ? insights.delivery : 'local',
     note: insights.note,
     imagePreviewUrl: null,
   });
@@ -703,6 +723,18 @@ function recordAnalysis(
 function record(input: Omit<CloudLogEntry, 'id' | 'at'>): void {
   cloudLog.record(input);
   renderCloudLog(cloudLog.list());
+}
+
+function onlyOnDevice(model: TextModel): TextModel {
+  return {
+    async generateContent(prompt: string) {
+      const result = await model.generateContent(prompt);
+      if (formatInferenceSource(result.inferenceSource) !== 'ON_DEVICE') {
+        throw new Error('The model did not return an on-device result.');
+      }
+      return result;
+    },
+  };
 }
 
 function guardModel(model: MerchantModel, online: boolean): MerchantModel {

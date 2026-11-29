@@ -101,7 +101,7 @@ describe('createInsights', () => {
     expect(failed.inferenceSource).toBe('RULES');
     expect(failed.sentToCloud).toBe(false);
     expect(failed.outcome).toBe('failed');
-    expect(failed.detail).toMatch(/offline/);
+    expect(failed.detail).toBeNull();
     expect(failed.note).not.toMatch(/offline/);
     expect(failed.summary).toMatch(/No transactions/);
 
@@ -188,7 +188,7 @@ describe('insights fallback chain', () => {
     expect(rules.sentToCloud).toBe(false);
     expect(rules.summary).toMatch(/1 transaction/);
     expect(rules.outcome).toBe('failed');
-    expect(rules.detail).toMatch(/on-device unavailable/);
+    expect(rules.detail).toBeNull();
     expect(rules.note).not.toMatch(/on-device unavailable/);
   });
 });

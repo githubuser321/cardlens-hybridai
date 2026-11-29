@@ -4,7 +4,7 @@ import { categorizeByRules, isRecurringCharge } from './rules';
 import { detectAnomalies, type Anomaly } from '../insights/anomalies';
 import { detectSubscriptions, subscriptionIndexes, type Subscription } from '../insights/subscriptions';
 import type { InstallmentPlan, ParsedTransaction } from '../parse/statement';
-import { CLOUD_FAILED_ALERT, safeTechnicalDetail, type CallOutcome } from '../compliance/cloud-outcome';
+import { CLOUD_FAILED_ALERT, CloudDeliveryError, type CallOutcome, type Delivery } from '../compliance/cloud-outcome';
 import { CloudNotSentError, KEPT_ON_DEVICE_MESSAGE } from '../compliance/errors';
 import { prepareCloudMerchantPayload, type CloudMerchantPayload, type RedactionReport } from '../redact/redact';
 import { formatInferenceSource, type InferenceSourceTag } from '../inference-source';
@@ -34,8 +34,9 @@ export interface CategorizationCall {
   ok: boolean;
   detail: string;
   outcome: CallOutcome;
-  /** Raw failure text for a disclosure. Never the statement. */
+  /** Safe failure detail, when available. */
   technicalDetail: string | null;
+  delivery: Delivery;
 }
 
 export interface AnalysisResult {
@@ -57,19 +58,30 @@ export interface AnalysisResult {
  * Merchant strings are redacted before they are placed in a model prompt.
  * With no model, or when a call fails, keyword rules run on the original merchant locally.
  */
+export function prepareCategorization(
+  transactions: readonly ParsedTransaction[],
+  lines: readonly string[],
+  batchSize = DEFAULT_BATCH_SIZE,
+) {
+  const prepared = prepareCloudMerchantPayload(lines, transactions.map((row) => row.merchant));
+  const batches = [];
+  for (let start = 0; start < transactions.length; start += batchSize) {
+    const merchants = prepared.payload.merchants.slice(start, start + batchSize);
+    batches.push({ start, merchants, prompt: buildRedactedMerchantPrompt(merchants) });
+  }
+  return { ...prepared, batches };
+}
+
 export async function analyzeTransactions(
   transactions: readonly ParsedTransaction[],
   options: {
     lines: readonly string[];
     model?: MerchantModel | null;
     batchSize?: number;
+    prepared?: ReturnType<typeof prepareCategorization>;
   },
 ): Promise<AnalysisResult> {
-  const prepared = prepareCloudMerchantPayload(
-    options.lines,
-    transactions.map((transaction) => transaction.merchant),
-  );
-  const batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+  const prepared = options.prepared ?? prepareCategorization(transactions, options.lines, options.batchSize);
   const categories = transactions.map((transaction) => categorizeByRules(transaction.merchant));
   const sources: InferenceSourceTag[] = transactions.map(() => 'RULES');
   const warnings: string[] = [];
@@ -78,21 +90,20 @@ export async function analyzeTransactions(
   const model = options.model ?? null;
 
   if (model && transactions.length > 0) {
-    for (let start = 0; start < transactions.length; start += batchSize) {
-      const end = Math.min(start + batchSize, transactions.length);
-      const merchants = prepared.payload.merchants.slice(start, end);
-      const prompt = buildRedactedMerchantPrompt(merchants);
+    for (const { start, merchants, prompt } of prepared.batches) {
+      let source: InferenceSourceTag = 'UNKNOWN';
       sent = true;
       try {
         const response = await model.generateContent(prompt);
+        source = formatInferenceSource(response.inferenceSource);
         const items = parseCategorizationResponse(response.text);
-        const source = formatInferenceSource(response.inferenceSource);
         calls.push({
           prompt,
           inferenceSource: source,
           ok: true,
           detail: 'Categorization prompt. Merchants are redacted.',
           outcome: 'ok',
+          delivery: source === 'IN_CLOUD' ? 'sent' : source === 'ON_DEVICE' ? 'local' : 'unknown',
           technicalDetail: null,
         });
         for (let offset = 0; offset < merchants.length; offset += 1) {
@@ -115,12 +126,13 @@ export async function analyzeTransactions(
             ok: false,
             detail: message,
             outcome: message === KEPT_ON_DEVICE_MESSAGE ? 'declined' : 'blocked',
+            delivery: message === KEPT_ON_DEVICE_MESSAGE ? 'declined' : 'blocked',
             technicalDetail: null,
           });
           continue;
         }
-        const raw = error instanceof Error ? error.message : 'Hybrid categorization failed';
-        const technicalDetail = safeTechnicalDetail(raw, prompt);
+        const delivery = error instanceof CloudDeliveryError ? error.delivery
+          : source === 'IN_CLOUD' ? 'sent' : source === 'ON_DEVICE' ? 'local' : 'unknown';
         pushOnce(warnings, CLOUD_FAILED_ALERT);
         calls.push({
           prompt,
@@ -128,7 +140,8 @@ export async function analyzeTransactions(
           ok: false,
           detail: CLOUD_FAILED_ALERT,
           outcome: 'failed',
-          technicalDetail,
+          delivery,
+          technicalDetail: error instanceof CloudDeliveryError ? error.message : null,
         });
       }
     }

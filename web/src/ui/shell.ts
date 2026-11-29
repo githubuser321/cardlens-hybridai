@@ -168,11 +168,12 @@ export function mountCompliance(options: {
       if (permission === 'deny') {
         return false;
       }
-      if (permission === 'allow') {
-        return true;
-      }
       const granted = await askTextConsent({ preview });
-      const next = recordConsentChoice(consent, {
+      const current = readConsent(store);
+      if (textCloudPermission(current, readSessionConsent(sessionStore)) === 'deny') {
+        return false;
+      }
+      const next = recordConsentChoice(current, {
         kind: 'cloud-text',
         decision: granted ? 'granted' : 'declined',
         at: new Date().toISOString(),

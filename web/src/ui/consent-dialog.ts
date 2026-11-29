@@ -73,7 +73,7 @@ function openTextDialog(options: TextConsentOptions): Promise<boolean> {
       previewButton.setAttribute('aria-controls', 'consent-preview');
       const preview = document.createElement('pre');
       preview.id = 'consent-preview';
-      preview.hidden = true;
+      previewButton.setAttribute('aria-expanded', 'true');
       preview.textContent = options.preview;
       previewButton.addEventListener('click', () => {
         preview.hidden = !preview.hidden;

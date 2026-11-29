@@ -45,20 +45,12 @@ export function createDemoEntry(actions: DemoEntryActions): DemoEntry {
   };
 }
 
-/** Opens the existing cloud consent dialog, then re-runs only if the person agrees. */
+/** Display every prepared prompt in the consent dialog. */
 export async function openCloudImprovement(input: {
-  lines: readonly string[] | null;
+  prompts: readonly string[];
   ask: (preview: string) => Promise<boolean>;
-  run: () => Promise<void>;
-}): Promise<void> {
-  if (!input.lines || input.lines.length === 0) {
-    return;
-  }
-  const granted = await input.ask(input.lines.join('\n').slice(0, 2000));
-  if (!granted) {
-    return;
-  }
-  await input.run();
+}): Promise<boolean> {
+  return input.prompts.length > 0 && input.ask(input.prompts.join('\n\n────────\n\n'));
 }
 
 export function wireDemoEntry(root: ParentNode, entry: DemoEntry): void {

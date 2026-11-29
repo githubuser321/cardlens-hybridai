@@ -21,10 +21,13 @@ export async function firebaseHybridInsightsModel(): Promise<InsightsModel> {
   return {
     async generateContent(prompt: string) {
       const result = await redactedAggregates.generateContent(prompt);
-      return {
-        text: result.response.text(),
-        inferenceSource: result.response.inferenceSource,
-      };
+      const { inferenceSource } = result.response;
+      try {
+        return { text: result.response.text(), inferenceSource };
+      } catch {
+        // The SDK reported the source even though the response text is unusable.
+        return { text: '', inferenceSource };
+      }
     },
   };
 }

@@ -45,13 +45,13 @@ flowchart LR
 | Scanned page or photo | On-device vision. After a separate image consent, and only if the region gate and kill switch allow it, one hybrid call | `ONLY_ON_DEVICE`, then `PREFER_ON_DEVICE` |
 | Deterministic parse | Browser | Local |
 | Redaction | Browser, before any model call that is allowed to reach the cloud | Local |
-| Categorization | On-device only until consent. Then hybrid, else keyword rules | `ONLY_ON_DEVICE`, then `PREFER_ON_DEVICE` |
+| Categorization | Initial analysis uses on-device AI when ready, with keyword rules as fallback. **Improve with Cloud AI** can run hybrid after consent | `ONLY_ON_DEVICE` initially, `PREFER_ON_DEVICE` after opt-in |
 | Subscriptions and anomalies | Browser | Local |
 | Month-over-month comparison | Browser | Local |
 | Field extraction model | Constructed. The UI never calls `generateContent` on it | Same modes as the other models; never called |
-| Insights | On-device only until text consent. Then hybrid, else a local template | `ONLY_ON_DEVICE`, then `PREFER_ON_DEVICE` |
+| Insights | Initial analysis uses on-device AI when ready, with a local template as fallback. **Improve with Cloud AI** can run hybrid after consent | `ONLY_ON_DEVICE` initially, `PREFER_ON_DEVICE` after opt-in |
 
-A charge is a positive amount. A credit or refund is negative. Categorization prefers the on-device model. If that call falls back to the cloud, the prompt contains only redacted merchant strings. Card numbers, Israeli IDs, phones, emails, bank details, the cardholder name, and the address are stripped first. Keyword rules cover the same categories with no Firebase config and no network.
+A charge is a positive amount. A credit or refund is negative. Initial text analysis uses the on-device model only when it is available. If it is unavailable, downloading, unsupported, or fails, CardLens uses keyword rules and local insight templates as needed. Initial text analysis never starts a model download or asks for cloud consent, even when the tab already has a grant. **Improve with Cloud AI** can run hybrid analysis after explicit text consent. The categorization prompt contains only redacted merchant strings. Card numbers, Israeli IDs, phones, emails, bank details, the cardholder name, and the address are stripped first. Keyword rules cover the same categories with no Firebase config and no network.
 
 Subscriptions are detected on device: the same normalized merchant, a monthly or annual gap, and a similar amount. That sets `isRecurring` (installment plans and the subscriptions category still do too) and feeds a monthly cost estimate. Anomalies are also local: unusually large charges, near-duplicate charges, merchants that first show up in the latest month, foreign-currency charges, and fees.
 
@@ -61,11 +61,11 @@ Insights use the same hybrid mode. The model sees one redacted JSON aggregate (c
 
 Scanned images and image-only PDF pages cannot be text-redacted. On-device vision runs first. If it fails, an image dialog asks before any cloud send. The checkbox starts unchecked. Text PDFs never use that path. Offline, and in a restricted region, the image is not sent.
 
-**What was sent to the cloud** lists every recorded payload in the session: the exact body, the redaction report, the source that came back, and the time. Offline, `navigator.onLine` pauses cloud calls. Text PDFs still parse, categorize with rules or the on-device model, and show template insights. The production build registers `web/public/sw.js` so the app shell can open again without a network.
+**What was sent to the cloud** lists recorded model prompts and scan inputs, with the redaction report, source, delivery status, and time. An interrupted request may have reached Google even when delivery cannot be confirmed. Offline, `navigator.onLine` pauses cloud calls. Text PDFs still parse. A ready on-device model can categorize transactions and generate insights offline. Keyword rules and local insight templates are the fallback. The production build registers `web/public/sw.js` so the app shell can open again without a network.
 
 ## Where Firebase AI Logic is called
 
-There is no cloud-only inference mode in `/web`. Without consent, or when the region gate or `cloud_fallback_enabled` is off, the call is `ONLY_ON_DEVICE` and a failure uses keyword rules. After you agree, and only when the region and the kill switch allow it, the call is `PREFER_ON_DEVICE`: the SDK tries the device first and may fall back to the cloud with that same already-redacted prompt. A thrown hybrid call is not retried. The cloud model name is `gemini-3.5-flash-lite`. Safety settings use `BLOCK_LOW_AND_ABOVE` for harassment, hate speech, sexually explicit content, and dangerous content. `selectInferenceMode` is the only place that chooses between those two modes. Its tests cover every combination of consent, region, and the kill switch.
+There is no cloud-only inference mode in `/web`. Initial text analysis always uses `ONLY_ON_DEVICE` when it calls a model. Without consent, or when the region gate or `cloud_fallback_enabled` is off, the call is `ONLY_ON_DEVICE` and a failure uses keyword rules. In **Improve with Cloud AI**, after you agree and when the region and the kill switch allow it, the call is `PREFER_ON_DEVICE`: the SDK tries the device first and may fall back to the cloud with that same already-redacted prompt. A thrown hybrid call is not retried. The cloud model name is `gemini-3.5-flash-lite`. Safety settings use `BLOCK_LOW_AND_ABOVE` for harassment, hate speech, sexually explicit content, and dangerous content. `selectInferenceMode` is the only place that chooses between those two modes. Its tests cover every combination of consent, region, and the kill switch.
 
 | File | Function | Purpose | InferenceMode |
 | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ On-device inference needs Chrome 148 or newer.
 3. In CardLens, use **Download on-device model**. Chrome requires that user gesture before the Prompt API download. The first download can take several minutes.
 4. The page reads availability from `LanguageModel.availability()` (the same check the hybrid Chrome adapter uses) in `web/src/device/availability.ts`. The badge is Available, Downloading, Downloadable, Not supported, or Unknown.
 
-Without that setup the onboarding state is Not supported or Unknown. Keyword rules still categorize, and a configured cloud path can fall back to `gemini-3.5-flash-lite`. The hybrid demo tag then reads `IN_CLOUD`.
+When Chrome reports that the model is unavailable or still downloading, initial text analysis uses rules and local insights. The separate SDK sample runs on-device only. To demonstrate a cloud fallback to `gemini-3.5-flash-lite`, use **Improve with Cloud AI** on a configured instance and allow cloud text analysis.
 
 ## Privacy and data flow
 
@@ -108,8 +108,8 @@ What redaction masks before a text model sees merchant names: card number (inclu
 
 What may go to the cloud, only when Firebase is configured, App Check can run, the browser is online, the region gate allows it, and you agree:
 
-- Redacted merchant strings, if on-device categorization throws.
-- One redacted aggregate for insights, on the same condition. A text "yes" is remembered for the browser tab, with **Turn off cloud for this session**. Settings can switch to **Never use cloud**.
+- Redacted merchant strings, if the explicit hybrid categorization call falls back to the cloud.
+- One redacted aggregate for insights, on the same condition. The consent dialog shows all prepared categorization prompts before approval. Insights require separate approval for the final prompt after categorization. A prior grant never approves a new payload. **Turn off cloud for this session** and **Never use cloud** still block sends. Masking reduces exposure of recognized identifiers. Other sensitive details can remain.
 - A scanned image, only after its own dialog. The checkbox **I understand and want to send this image.** starts unchecked, and **Send image** stays disabled until it is checked. Agreeing to text does not agree to an image. The next image asks again.
 
 On Google's free tier, Google may use that content to improve its products, and human reviewers may read it. The consent dialogs say so. Nothing is stored on a CardLens server. **Clear my data** deletes this browser's CardLens keys, Cache Storage, Firebase IndexedDB databases, and calls `deleteInstallations()` when Firebase is configured. It cannot delete something already sent to Google.
@@ -123,7 +123,7 @@ Cloud analysis is off, for both text and images, when any of these is true:
 
 A failed fetch with a clear non-restricted signal (for example `en-US` and `America/New_York`) leaves the parameter open. Consent is still required. The fetch interval is 5 minutes. The check is entirely in the browser. A VPN does not change `navigator.languages` or the timezone. Firebase's country condition, which uses IP, is the part only the Firebase console can add.
 
-**What is sent to the cloud** is the in-memory session log. It shows the redacted payload or the image that was the model input. It is not uploaded anywhere by CardLens. There is no `console.*` in `web/src`, and no Analytics, Performance Monitoring, or Crashlytics import.
+**What is sent to the cloud** is the in-memory session log. It shows the redacted payload or the image that was the model input. It is not uploaded anywhere by CardLens. CardLens does not import Analytics, Performance Monitoring, or Crashlytics.
 
 Offline mode follows `navigator.onLine`. The banner says cloud calls are paused. Text statements still parse and summarize. The production service worker caches the app shell (`./` and `./index.html`) so a later visit can open without a network. The dev server does not register that worker.
 

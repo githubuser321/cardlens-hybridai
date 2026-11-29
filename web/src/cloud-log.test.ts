@@ -36,6 +36,6 @@ describe('cloud log', () => {
     expect(entries[0]?.report.total).toBe(1);
     expect(cloudLogSummary(entries)).toMatch(/2 redacted payloads/);
     expect(cloudLogSummary(entries)).toMatch(/1 was sent/);
-    expect(cloudLogSummary([])).toMatch(/Nothing has been sent/);
+    expect(cloudLogSummary([])).toMatch(/No payloads recorded/);
   });
 });

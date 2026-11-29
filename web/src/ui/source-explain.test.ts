@@ -21,7 +21,8 @@ describe('source badges and reasons', () => {
     expect(explainSorting('RULES', { ...base, gate: 'fetch-failed-restricted' }).body).toMatch(/region/);
     expect(explainSorting('RULES', { ...base, gate: 'offline' }).body).toMatch(/offline/);
     expect(explainSorting('RULES', { ...base, gate: 'app-check' }).action).toBe('retry');
-    expect(explainSorting('ON_DEVICE', base).body).toMatch(/Nothing left your device/);
+    expect(explainSorting('ON_DEVICE', base).body).toMatch(/Sorted by AI built into your browser/);
+    expect(explainSorting('ON_DEVICE', base).body).not.toMatch(/Nothing left your device/);
     expect(explainSorting('IN_CLOUD', base).actionLabel).toBe('See what was sent');
     expect(CONSENT_TEXT_VERSION).toBe('2026-11-15-free-b');
   });

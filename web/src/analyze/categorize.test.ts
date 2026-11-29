@@ -89,7 +89,7 @@ describe('analyzeTransactions', () => {
     expect(failed.warnings[0]).toBe(CLOUD_FAILED_ALERT);
     expect(failed.warnings.join('\n')).not.toMatch(/App Check|https?:\/\//);
     expect(failed.calls[0]?.outcome).toBe('failed');
-    expect(failed.calls[0]?.technicalDetail).toMatch(/App Check/);
+    expect(failed.calls[0]?.technicalDetail).toBeNull();
     expect(failed.transactions.map((row) => row.category)).toEqual(['groceries', 'transfers']);
     expect(failed.transactions.every((row) => row.inferenceSource === 'RULES')).toBe(true);
 

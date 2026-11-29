@@ -190,13 +190,9 @@ describe('explainer demo button', () => {
   });
 
   it('opens the existing cloud dialog from Improve with Cloud AI without a checked box', async () => {
-    let ran = false;
     const pending = openCloudImprovement({
-      lines: ['01/10/26 Netflix $15.49'],
+      prompts: ['Categorize these merchants: Netflix'],
       ask: (preview) => askTextConsent({ preview }),
-      run: async () => {
-        ran = true;
-      },
     });
     await flush();
     const dialog = document.querySelector('[role="dialog"]');
@@ -204,7 +200,6 @@ describe('explainer demo button', () => {
     const boxes = [...(dialog?.querySelectorAll('input[type="checkbox"]') ?? [])];
     expect(boxes.every((box) => (box as HTMLInputElement).checked === false)).toBe(true);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await pending;
-    expect(ran).toBe(false);
+    await expect(pending).resolves.toBe(false);
   });
 });

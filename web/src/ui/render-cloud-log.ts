@@ -37,7 +37,15 @@ function renderEntry(entry: CloudLogEntry): HTMLElement {
   badge.textContent = inferenceBadgeLabel(entry.inferenceSource);
   const sent = document.createElement('span');
   sent.className = 'chip';
-  sent.textContent = entry.sentToCloud ? 'Sent to the cloud' : 'Not sent to the cloud';
+  const delivery = entry.delivery ?? (entry.sentToCloud ? 'sent' : 'local');
+  sent.textContent = {
+    local: 'Kept on this device',
+    sent: 'Sent to the cloud',
+    declined: 'Declined',
+    blocked: 'Blocked',
+    'failed-before-send': 'Failed before sending',
+    unknown: 'Delivery unknown',
+  }[delivery];
   meta.append(time, badge, sent);
 
   const note = document.createElement('p');
