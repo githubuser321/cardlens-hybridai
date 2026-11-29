@@ -1,15 +1,13 @@
-export const CLOUD_SEND_TIMEOUT_MS = 30_000;
 export const CLOUD_SEND_IDLE_LABEL = 'Improve with Cloud AI';
 export const CLOUD_SEND_PENDING_LABEL = 'Sending to Cloud AI…';
-export const CLOUD_SEND_PENDING_DETAIL = 'The results below are still from this device. You can keep reading them.';
+export const CLOUD_SEND_PENDING_DETAIL = 'You can keep reading your previous results below.';
 export const CLOUD_SEND_SUCCESS_TITLE = 'Analysis results ready';
 export const CLOUD_SEND_SUCCESS_DETAIL = 'See the source badges and delivery log for how each result was produced.';
-export const CLOUD_SEND_TIMEOUT_MESSAGE = 'Cloud AI took too long.';
 export const CLOUD_SEND_ERROR_MESSAGE = 'Cloud AI did not finish.';
 export const CLOUD_SEND_ERROR_TITLE = 'Cloud analysis didn\'t work this time';
-export const CLOUD_SEND_ERROR_BODY = 'Your on-device results are still here. You can try again.';
+export const CLOUD_SEND_ERROR_BODY = 'Your previous results are still here. You can try again.';
 
-export type CloudSendPhase = 'idle' | 'pending' | 'success' | 'error';
+export type CloudSendPhase = 'idle' | 'preparing' | 'approval' | 'pending' | 'success' | 'error';
 
 export interface CloudSendElements {
   button: HTMLButtonElement;
@@ -26,9 +24,12 @@ export interface CloudSendElements {
 
 export interface CloudSendSession {
   startPending(): number;
+  waiting(ticket: number, stage: string): void;
+  processing(ticket: number, stage: string): void;
   succeed(ticket: number): void;
   fail(ticket: number, message?: string): void;
   dismiss(): void;
+  reset(): void;
   phase(): CloudSendPhase;
 }
 
@@ -112,20 +113,22 @@ export function cloudSendElements(root: ParentNode): CloudSendElements | null {
 }
 
 export function applyCloudSendPhase(els: CloudSendElements, phase: CloudSendPhase, detail = ''): void {
-  const busy = phase === 'pending';
+  const busy = phase === 'preparing' || phase === 'pending' || phase === 'approval';
   els.button.disabled = busy;
   els.button.setAttribute('aria-busy', busy ? 'true' : 'false');
   els.button.setAttribute('aria-disabled', busy ? 'true' : 'false');
-  els.label.textContent = busy ? CLOUD_SEND_PENDING_LABEL : CLOUD_SEND_IDLE_LABEL;
-  els.spinner.hidden = !busy;
+  const title = phase === 'preparing' ? 'Preparing prompts…'
+    : phase === 'approval' ? `Waiting for ${detail} approval…`
+    : phase === 'pending' && detail ? `Processing ${detail}…` : CLOUD_SEND_PENDING_LABEL;
+  els.label.textContent = busy ? title : CLOUD_SEND_IDLE_LABEL;
+  els.spinner.hidden = phase !== 'pending';
   els.banner.hidden = phase === 'idle';
   els.banner.classList.toggle('is-error', phase === 'error');
   els.banner.classList.toggle('is-success', phase === 'success');
   els.retry.hidden = phase !== 'error';
   els.dismiss.hidden = phase !== 'success';
-  const technical = detail && detail !== CLOUD_SEND_ERROR_MESSAGE && detail !== CLOUD_SEND_TIMEOUT_MESSAGE
-    ? detail
-    : '';
+  const code = phase === 'error' ? detail.match(/ \(([a-z0-9/-]+)\)$/i)?.[1] : undefined;
+  const technical = code ?? '';
   if (els.technical) {
     els.technical.hidden = phase !== 'error' || technical.length === 0;
     els.technical.open = false;
@@ -135,43 +138,37 @@ export function applyCloudSendPhase(els: CloudSendElements, phase: CloudSendPhas
   }
   const status = els.banner.ownerDocument.getElementById('analysis-status');
   if (status) {
-    status.hidden = phase === 'pending';
+    status.hidden = busy || phase === 'error';
   }
-  if (phase === 'pending') {
-    els.title.textContent = CLOUD_SEND_PENDING_LABEL;
+  if (busy) {
+    els.title.textContent = title;
     els.detail.textContent = CLOUD_SEND_PENDING_DETAIL;
   } else if (phase === 'success') {
     els.title.textContent = CLOUD_SEND_SUCCESS_TITLE;
     els.detail.textContent = CLOUD_SEND_SUCCESS_DETAIL;
   } else if (phase === 'error') {
     els.title.textContent = CLOUD_SEND_ERROR_TITLE;
-    els.detail.textContent = CLOUD_SEND_ERROR_BODY;
+    const reason = code ? detail.slice(0, -(code.length + 3)) : detail;
+    els.detail.textContent = !reason || reason === CLOUD_SEND_ERROR_MESSAGE
+      ? CLOUD_SEND_ERROR_BODY : `${reason} Your previous results are still here.`;
   }
 }
 
 export function createCloudSendSession(
   els: CloudSendElements,
   options: {
-    timeoutMs?: number;
     setTimer?: (callback: () => void, ms: number) => number;
     clearTimer?: (id: number) => void;
     onDismissed?: () => void;
-    onTimeout?: () => void;
   } = {},
 ): CloudSendSession {
-  const timeoutMs = options.timeoutMs ?? CLOUD_SEND_TIMEOUT_MS;
   const setTimer = options.setTimer ?? ((callback, ms) => window.setTimeout(callback, ms));
   const clearTimer = options.clearTimer ?? ((id) => window.clearTimeout(id));
   let phase: CloudSendPhase = 'idle';
   let ticket = 0;
-  let timer: number | null = null;
   let hideTimer: number | null = null;
 
   function clearTimers(): void {
-    if (timer !== null) {
-      clearTimer(timer);
-      timer = null;
-    }
     if (hideTimer !== null) {
       clearTimer(hideTimer);
       hideTimer = null;
@@ -187,20 +184,17 @@ export function createCloudSendSession(
     startPending() {
       clearTimers();
       ticket += 1;
-      const current = ticket;
-      show('pending');
-      timer = setTimer(() => {
-        if (current !== ticket || phase !== 'pending') {
-          return;
-        }
-        timer = null;
-        options.onTimeout?.();
-        show('error', CLOUD_SEND_TIMEOUT_MESSAGE);
-      }, timeoutMs);
-      return current;
+      show('preparing');
+      return ticket;
+    },
+    waiting(current, stage) {
+      if (current === ticket && (phase === 'preparing' || phase === 'pending' || phase === 'approval')) show('approval', stage);
+    },
+    processing(current, stage) {
+      if (current === ticket && (phase === 'preparing' || phase === 'pending' || phase === 'approval')) show('pending', stage);
     },
     succeed(current) {
-      if (current !== ticket || (phase !== 'pending' && phase !== 'error')) {
+      if (current !== ticket || (phase !== 'preparing' && phase !== 'pending' && phase !== 'approval')) {
         return;
       }
       clearTimers();
@@ -213,7 +207,7 @@ export function createCloudSendSession(
       }, 8000);
     },
     fail(current, message = CLOUD_SEND_ERROR_MESSAGE) {
-      if (current !== ticket || (phase !== 'pending' && phase !== 'error')) {
+      if (current !== ticket || (phase !== 'preparing' && phase !== 'pending' && phase !== 'approval')) {
         return;
       }
       clearTimers();
@@ -226,6 +220,11 @@ export function createCloudSendSession(
       clearTimers();
       show('idle');
       options.onDismissed?.();
+    },
+    reset() {
+      clearTimers();
+      ticket += 1;
+      show('idle');
     },
     phase: () => phase,
   };

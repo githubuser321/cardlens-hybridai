@@ -24,7 +24,7 @@ it('previews all batches and sends the exact prompts, with separate approval for
     lines, prepared, model: createApprovedModel({ ...options, batch }),
   });
   expect(ask).toHaveBeenCalledExactlyOnceWith(batch.join('\n\n────────\n\n'));
-  expect(generateContent.mock.calls).toEqual(batch.map((prompt) => [prompt]));
+  expect(generateContent.mock.calls.map(([prompt]) => prompt)).toEqual(batch);
   expect(result.calls.every((call) => call.delivery === 'sent' && call.outcome === 'failed')).toBe(true);
   expect(result.transactions.every((transaction) => transaction.inferenceSource === 'RULES')).toBe(true);
   const insights = await createInsights({ ...result, lines, model: createApprovedModel(options) });
@@ -72,7 +72,7 @@ it('keeps a confirmed insights send when its response is unusable', async () => 
   });
   const analysis = await analyzeTransactions(parsed, { lines });
   const insights = await createInsights({ ...analysis, lines, model });
-  expect(generateContent).toHaveBeenCalledExactlyOnceWith(insights.prompt);
+  expect(generateContent).toHaveBeenCalledExactlyOnceWith(insights.prompt, expect.any(AbortSignal));
   expect(insights).toMatchObject({ delivery: 'sent', sentToCloud: true, outcome: 'failed', inferenceSource: 'RULES' });
 });
 
@@ -86,4 +86,69 @@ it('rechecks the gate after opening the hybrid model', async () => {
   });
   await expect(model.generateContent('Fictional prompt')).rejects.toThrow('Cloud blocked');
   expect(generateContent).not.toHaveBeenCalled();
+});
+
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+it('excludes consent time, aborts on timeout and blocks the remaining batch', async () => {
+  vi.useFakeTimers();
+  try {
+    const approval = deferred<boolean>();
+    const generateContent = vi.fn<(prompt: string, signal?: AbortSignal) => Promise<never>>(() => new Promise<never>(() => {}));
+    const openHybrid = vi.fn().mockResolvedValue({ generateContent });
+    const model = createApprovedModel({
+      batch: ['First', 'Second'], ask: () => approval.promise, openHybrid,
+      blockReason: () => null, timeoutMs: 30,
+    });
+    const result = model.generateContent('First');
+    const failed = expect(result).rejects.toMatchObject({ delivery: 'unknown' });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(openHybrid).not.toHaveBeenCalled();
+    approval.resolve(true);
+    await vi.advanceTimersByTimeAsync(30);
+    await failed;
+    const signal = generateContent.mock.lastCall?.[1] as AbortSignal | undefined;
+    expect(signal?.aborted).toBe(true);
+    await expect(model.generateContent('Second')).rejects.toThrow(/blocked/);
+    expect(generateContent).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports a timeout before submission while waiting for App Check', async () => {
+  vi.useFakeTimers();
+  try {
+    const generateContent = vi.fn(async () => ({ text: 'Fictional result' }));
+    const modelReady = deferred<{ generateContent: typeof generateContent }>();
+    const model = createApprovedModel({
+      ask: async () => true, openHybrid: () => modelReady.promise,
+      blockReason: () => null, timeoutMs: 30,
+    });
+    const failed = expect(model.generateContent('Fictional')).rejects.toMatchObject({ delivery: 'failed-before-send' });
+    await vi.advanceTimersByTimeAsync(30);
+    await failed;
+    modelReady.resolve({ generateContent });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(generateContent).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps allowlisted service codes and discards echoed diagnostics', async () => {
+  const generateContent = vi.fn().mockRejectedValue(
+    Object.assign(new Error('Fictional sensitive text'), { code: 'AI/fetch-error' }),
+  );
+  const model = createApprovedModel({
+    ask: async () => true, openHybrid: async () => ({ generateContent }), blockReason: () => null,
+  });
+  const analysis = await analyzeTransactions(parsed, { lines });
+  const result = await createInsights({ ...analysis, lines, model });
+  expect(result.detail).toContain('AI/fetch-error');
+  expect(result.detail).not.toContain('Fictional sensitive text');
 });

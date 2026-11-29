@@ -8,7 +8,7 @@ import type { TextModel } from './analyze/gated-model';
 import { createApprovedModel } from './analyze/approved-model';
 import { firebaseHybridInsightsModel, firebaseOnDeviceInsightsModel } from './analyze/firebase-insights';
 import { firebaseHybridMerchantModel, firebaseOnDeviceMerchantModel } from './analyze/firebase-model';
-import { resetCloudWarn, warnCloudFailure } from './app-check-binding';
+import { resetCloudWarn } from './app-check-binding';
 import { resolveAnalysisAccess, type AnalysisAccess } from './app-check-init';
 import { createCloudLog, type CloudLogEntry } from './cloud-log';
 import {
@@ -90,6 +90,7 @@ const onboardingStatus = requireElement('onboarding-status');
 const dropZone = requireElement('drop-zone');
 const pdfInput = requireInput('pdf-file');
 const pdfStatus = requireElement('pdf-status');
+const analysisProgress = requireElement('analysis-progress');
 const pdfLines = requireElement('pdf-lines');
 const loadSampleButton = requireButton('load-sample');
 requireButton('load-demo');
@@ -105,6 +106,9 @@ const demoResult = requireElement('demo-result');
 const compliance = mountCompliance({
   useCloud: () => currentAccess().useCloud,
   onCleared() {
+    analysisGeneration += 1;
+    lastAnalysisLines = null;
+    cloudSend?.reset();
     cloudLog.clear();
     renderCloudLog(cloudLog.list());
     currentTransactions = [];
@@ -124,7 +128,7 @@ const compliance = mountCompliance({
 const demoEntry = createDemoEntry({
   termsAccepted: () => readFirstRun(localStorage) !== null,
   startDemo() {
-    void loadDemoFile('/demo/demo-statement.pdf', 'demo-statement.pdf', 'application/pdf');
+    void runExclusive(() => loadDemoFile('/demo/demo-statement.pdf', 'demo-statement.pdf', 'application/pdf'));
   },
   askTerms: () => askDemoTerms(),
   acceptTerms() {
@@ -175,7 +179,8 @@ let deviceAvailability: DeviceAvailability = 'unknown';
 let onboardingFrozen = false;
 let lastAnalysisLines: string[] | null = null;
 let lastAnalysisLabel = '';
-let cloudAnalysisRunning = false;
+let analysisRunning = false;
+let analysisGeneration = 0;
 
 paintDevChrome();
 showBanner(currentAccess().banner);
@@ -196,7 +201,7 @@ dismissButton.addEventListener('click', () => {
 pdfInput.addEventListener('change', () => {
   const file = pdfInput.files?.[0];
   if (file) {
-    void onIncomingFile(file);
+    void runExclusive(() => onIncomingFile(file));
   }
 });
 
@@ -214,21 +219,21 @@ dropZone.addEventListener('drop', (event) => {
   dropZone.classList.remove('is-dragging');
   const file = event.dataTransfer?.files[0];
   if (file) {
-    void onIncomingFile(file);
+    void runExclusive(() => onIncomingFile(file));
   }
 });
 
 loadSampleButton.addEventListener('click', () => {
-  pdfStatus.textContent = '';
-  pdfStatus.classList.remove('is-error', 'is-reading');
-  pdfLines.replaceChildren();
-  setDemoStatementLink(document, false);
-  markDashboardStale();
-  void runAnalysis([...SAMPLE_STATEMENT_LINES], 'Sample statement');
+  void runExclusive(async () => {
+    pdfLines.replaceChildren();
+    setDemoStatementLink(document, false);
+    markDashboardStale();
+    await runAnalysis(SAMPLE_STATEMENT_LINES, 'Sample statement');
+  });
 });
 
 loadDemoScanButton.addEventListener('click', () => {
-  void loadDemoFile('/demo/demo-statement-scan.jpg', 'demo-statement-scan.jpg', 'image/jpeg');
+  void runExclusive(() => loadDemoFile('/demo/demo-statement-scan.jpg', 'demo-statement-scan.jpg', 'image/jpeg'));
 });
 
 categoryFilter.addEventListener('change', () => {
@@ -496,87 +501,100 @@ async function transcribe(image: ScanImage, label: string): Promise<string[]> {
   }
 }
 
-async function improveWithCloud(): Promise<void> {
-  if (cloudAnalysisRunning || !lastAnalysisLines?.length) {
-    return;
-  }
-  cloudAnalysisRunning = true;
-  resetCloudWarn();
-  const ticket = cloudSend?.startPending() ?? 0;
+async function runExclusive(task: () => Promise<void>): Promise<void> {
+  if (analysisRunning) return;
+  analysisRunning = true;
   try {
-    const result = await runAnalysis(lastAnalysisLines ?? [], lastAnalysisLabel, true);
-    if (!result.ok) {
-      cloudSend?.fail(ticket, result.message ?? CLOUD_SEND_ERROR_MESSAGE);
-      return;
-    }
-    cloudSend?.succeed(ticket);
-  } catch {
-    cloudSend?.fail(ticket, CLOUD_SEND_ERROR_MESSAGE);
+    await task();
   } finally {
-    cloudAnalysisRunning = false;
+    analysisRunning = false;
   }
 }
 
-function warnCloudSend(reason: string): void {
-  warnCloudFailure(new Error(reason));
+async function improveWithCloud(): Promise<void> {
+  await runExclusive(async () => {
+    if (!lastAnalysisLines?.length) return;
+    resetCloudWarn();
+    const ticket = cloudSend?.startPending();
+    const result = await runAnalysis(lastAnalysisLines, lastAnalysisLabel, ticket ?? 0);
+    if (ticket === undefined) return;
+    if (result.ok) {
+      cloudSend?.succeed(ticket);
+    } else {
+      cloudSend?.fail(ticket, result.message ?? CLOUD_SEND_ERROR_MESSAGE);
+    }
+  });
 }
 
 function bindCloudSend(): CloudSendSession | null {
   const els = cloudSendElements(document);
-  if (!els) {
-    return null;
-  }
-  return createCloudSendSession(els, {
-    onTimeout() {
-      warnCloudSend('still waiting after 30s. The request was not cancelled.');
-    },
-  });
+  return els ? createCloudSendSession(els) : null;
 }
 
-async function runAnalysis(lines: readonly string[], label: string, allowCloud = false): Promise<{ ok: boolean; message: string | null }> {
-  lastAnalysisLines = [...lines];
-  lastAnalysisLabel = label;
+async function runAnalysis(lines: readonly string[], label: string, ticket?: number): Promise<{ ok: boolean; message: string | null }> {
+  const allowCloud = ticket !== undefined;
+  const generation = analysisGeneration;
   const analysisStatus = requireElement('analysis-status');
   const dashboard = requireElement('dashboard');
-  if (!allowCloud) {
-    setStatus(analysisStatus, `Parsing ${label}…`, 'info');
-  }
+  const progress = (message: string) => {
+    if (allowCloud) return;
+    const status = window.location.hash === '#results' ? analysisStatus : analysisProgress;
+    setStatus(status, message, 'info');
+  };
+  if (!allowCloud) cloudSend?.reset();
+  progress('Parsing statement transactions…');
   dashboard.setAttribute('aria-busy', 'true');
   try {
     if (allowCloud && devCloudFailureRequested()) {
       throw new Error('Cloud AI did not respond.');
     }
+    if (!allowCloud) await afterNextPaint();
     const parsed = parseStatementLines(lines);
     const online = isBrowserOnline();
     const access = currentAccess();
     showBanner(access.banner);
+    if (!allowCloud && access.useOnDevice && parsed.length > 0) progress('Checking on-device AI availability…');
     const localReady = !allowCloud && access.useOnDevice && parsed.length > 0
       && await probeDeviceAvailability(browserAvailabilitySources()) === 'available';
     const prepared = prepareCategorization(parsed, lines);
-    const approval = {
-      ask: (preview: string) => compliance.requestTextConsent(preview),
-      blockReason: (approved: boolean) => {
-        const gate = compliance.cloudDecision(isBrowserOnline());
-        if (!gate.enabled) return gate.message;
-        const consent = readConsent(localStorage);
-        const session = readSessionConsent(sessionStorage);
-        if (consent.preference === 'never' || session.text === 'off' || (approved && session.text !== 'granted')) {
-          return 'Cloud text analysis is off in Settings.';
-        }
-        return null;
-      },
+    const approval = (purpose: 'categorization' | 'insights') => {
+      const stage = purpose === 'categorization' ? 'categorization' : 'spending insights';
+      return {
+        async ask(preview: string) {
+          cloudSend?.waiting(ticket ?? 0, stage);
+          return compliance.requestTextConsent(preview, purpose);
+        },
+        onProcessing() {
+          cloudSend?.processing(ticket ?? 0, stage);
+        },
+        blockReason(approved: boolean) {
+          if (generation !== analysisGeneration) return 'The statement was cleared.';
+
+          const gate = compliance.cloudDecision(isBrowserOnline());
+          if (!gate.enabled) return gate.message;
+          const consent = readConsent(localStorage);
+          const session = readSessionConsent(sessionStorage);
+          if (consent.preference === 'never' || session.text === 'off' || (approved && session.text !== 'granted')) {
+            return 'Cloud text analysis is off in Settings.';
+          }
+          return null;
+        },
+      };
     };
     const model = allowCloud
       ? createApprovedModel({
-        ...approval,
+        ...approval('categorization'),
         batch: prepared.batches.map((batch) => batch.prompt),
         openHybrid: firebaseHybridMerchantModel,
       })
       : localReady ? guardModel(onlyOnDevice(firebaseOnDeviceMerchantModel()), online) : null;
+    progress(localReady ? 'Categorizing transactions with on-device AI…' : 'Categorizing transactions with local rules…');
     const analysis = await analyzeTransactions(parsed, { lines, model, prepared });
-    const insightsModel = allowCloud && parsed.length > 0
-      ? createApprovedModel({ ...approval, openHybrid: firebaseHybridInsightsModel })
+    const categorizationFailed = analysis.calls.some((call) => call.outcome !== 'ok' || call.delivery === 'unknown');
+    const insightsModel = allowCloud && parsed.length > 0 && !categorizationFailed
+      ? createApprovedModel({ ...approval('insights'), openHybrid: firebaseHybridInsightsModel })
       : localReady ? guardInsights(onlyOnDevice(firebaseOnDeviceInsightsModel()), online) : null;
+    progress(localReady ? 'Generating insights with on-device AI…' : 'Preparing local spending insights…');
     const insights = await createInsights({
       lines,
       aggregates: analysis.aggregates,
@@ -586,14 +604,35 @@ async function runAnalysis(lines: readonly string[], label: string, allowCloud =
       model: insightsModel,
       online,
     });
+    if (generation !== analysisGeneration) return { ok: false, message: 'The statement was cleared.' };
     recordAnalysis(analysis, insights, allowCloud);
+    const outcomes = analysis.calls.map((call) => call.outcome === 'ok' && call.delivery === 'unknown'
+      ? 'failed' : call.outcome);
+    const insightsOutcome = insights.outcome === 'ok' && insights.delivery === 'unknown'
+      ? 'failed' : insights.outcome;
+    const sentToCloud = analysis.calls.some((call) => call.delivery === 'sent') || insights.sentToCloud;
+    if (allowCloud) {
+      const detail = analysis.calls.find((call) => call.technicalDetail)?.technicalDetail
+        ?? insights.detail
+        ?? analysis.calls.find((call) => call.outcome !== 'ok')?.detail
+        ?? (insightsOutcome === 'declined' ? 'Spending insights were declined. The insights prompt was not sent.'
+          : insightsOutcome === 'blocked' ? insights.note : null);
+      const outcome = cloudBannerOutcome({
+        modelInvoked: analysis.sent || insights.outcome !== 'skipped',
+        callOutcomes: outcomes,
+        callDetail: detail,
+        sentToCloud,
+        sources: analysis.transactions.map((row) => row.inferenceSource),
+        insightsOutcome,
+      });
+      if (!outcome.ok) return outcome;
+    } else {
+      lastAnalysisLines = [...lines];
+      lastAnalysisLabel = label;
+    }
     currentTransactions = analysis.transactions;
     currentAnomalies = analysis.anomalies;
-    const cloudAsk = allowCloud ? cloudAskFrom({
-      outcomes: analysis.calls.map((call) => call.delivery === 'unknown' ? 'failed' : call.outcome),
-      sentToCloud: analysis.calls.some((call) => call.delivery === 'sent') || insights.sentToCloud,
-      insightsOutcome: insights.delivery === 'unknown' ? 'failed' : insights.outcome,
-    }) : 'not-asked';
+    const cloudAsk = allowCloud ? cloudAskFrom({ outcomes, sentToCloud, insightsOutcome }) : 'not-asked';
     const copy = composeAnalysisCopy({
       label: /demo-statement\.pdf/i.test(label) ? 'Demo statement' : label,
       count: parsed.length === 0 ? 0 : analysis.transactions.length,
@@ -623,36 +662,16 @@ async function runAnalysis(lines: readonly string[], label: string, allowCloud =
       foreignNote: lines.some((line) => /\bEUR\b/.test(line)) ? 'Includes 1 foreign charge (EUR).' : null,
     });
     showResultsView();
-    if (!allowCloud) {
-      return { ok: true, message: null };
-    }
-    const failedCall = analysis.calls.find((call) => (
-      call.outcome === 'failed' || call.outcome === 'blocked' || call.outcome === 'declined'
-    ));
-    const outcome = cloudBannerOutcome({
-      modelInvoked: analysis.sent || insights.outcome !== 'skipped',
-      callOutcomes: analysis.calls.map((call) => call.outcome),
-      callDetail: failedCall?.technicalDetail || failedCall?.detail || insights.detail,
-      sentToCloud: cloudAsk === 'sent',
-      sources: analysis.transactions.map((row) => row.inferenceSource),
-      insightsOutcome: insights.outcome,
-    });
-    if (!outcome.ok) {
-      warnCloudSend(outcome.message ?? CLOUD_SEND_ERROR_MESSAGE);
-    }
-    return outcome;
+    return { ok: true, message: null };
   } catch (error) {
-    const shown = allowCloud
-      ? { message: CLOUD_SEND_ERROR_MESSAGE, detail: null }
-      : presentError(error);
-    if (allowCloud) warnCloudSend(CLOUD_SEND_ERROR_MESSAGE);
-    setStatus(pdfStatus, shown.message, 'error', shown.detail);
-    if (!dashboard.hidden) {
-      setStatus(analysisStatus, shown.message, 'error', shown.detail);
-    }
-    focusElement(dashboard.hidden ? pdfStatus : analysisStatus);
+    if (allowCloud) return { ok: false, message: CLOUD_SEND_ERROR_MESSAGE };
+    const shown = presentError(error);
+    const status = window.location.hash === '#results' ? analysisStatus : pdfStatus;
+    setStatus(status, shown.message, 'error', shown.detail);
+    focusElement(status);
     return { ok: false, message: shown.message };
   } finally {
+    analysisProgress.replaceChildren();
     dashboard.setAttribute('aria-busy', 'false');
   }
 }

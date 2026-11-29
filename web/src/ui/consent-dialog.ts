@@ -16,7 +16,10 @@ import {
   RECAPTCHA_MORE_EN,
 } from '../compliance/copy';
 
+export type TextConsentPurpose = 'categorization' | 'insights';
+
 export interface TextConsentOptions {
+  purpose?: TextConsentPurpose;
   preview: string;
   privacyHref?: string;
 }
@@ -63,6 +66,12 @@ function openTextDialog(options: TextConsentOptions): Promise<boolean> {
       const body = document.createElement('p');
       body.id = 'consent-body';
       body.textContent = CLOUD_TEXT_BODY_EN;
+      const purpose = document.createElement('p');
+      purpose.id = 'consent-purpose';
+      if (options.purpose) {
+        purpose.textContent = options.purpose === 'categorization' ? 'Categorization' : 'Spending insights';
+        dialog.setAttribute('aria-labelledby', 'consent-title consent-purpose');
+      }
       const links = document.createElement('p');
       links.className = 'dialog-links';
       const previewButton = document.createElement('button');
@@ -86,7 +95,9 @@ function openTextDialog(options: TextConsentOptions): Promise<boolean> {
       const decline = choiceButton(CLOUD_TEXT_KEEP_EN, () => finish(false), 'primary');
       const accept = choiceButton(CLOUD_TEXT_SEND_EN, () => finish(true), 'quiet');
       const actions = actionRow(decline, accept);
-      dialog.append(title, body, links, preview, actions, recaptchaNote());
+      dialog.append(title);
+      if (options.purpose) dialog.append(purpose);
+      dialog.append(body, links, preview, actions, recaptchaNote());
       return decline;
     },
     onEscape(finish) {

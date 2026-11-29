@@ -1,3 +1,4 @@
+import { cloudProcessingDetail } from './approved-model';
 import { aggregateTransactions, type Aggregates } from './aggregates';
 import { CATEGORIES, isCategory } from './categories';
 import { categorizeByRules, isRecurringCharge } from './rules';
@@ -141,7 +142,7 @@ export async function analyzeTransactions(
           detail: CLOUD_FAILED_ALERT,
           outcome: 'failed',
           delivery,
-          technicalDetail: error instanceof CloudDeliveryError ? error.message : null,
+          technicalDetail: error instanceof CloudDeliveryError ? cloudProcessingDetail(error) : null,
         });
       }
     }

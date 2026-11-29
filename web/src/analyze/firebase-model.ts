@@ -16,11 +16,11 @@ export function firebaseOnDeviceMerchantModel(): MerchantModel {
 }
 
 /** Hybrid categorization. Caller must already have consent for this exact prompt. */
-export async function firebaseHybridMerchantModel(): Promise<MerchantModel> {
+export async function firebaseHybridMerchantModel() {
   const { categorization } = await getHybridModels();
   return {
-    async generateContent(prompt: string) {
-      const result = await categorization.generateContent(prompt);
+    async generateContent(prompt: string, signal?: AbortSignal) {
+      const result = await categorization.generateContent(prompt, { signal });
       const { inferenceSource } = result.response;
       try {
         return { text: result.response.text(), inferenceSource };

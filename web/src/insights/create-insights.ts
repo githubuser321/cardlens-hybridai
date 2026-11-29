@@ -1,3 +1,4 @@
+import { cloudProcessingDetail } from '../analyze/approved-model';
 import type { Aggregates } from '../analyze/aggregates';
 import { CloudDeliveryError, type CallOutcome, type Delivery } from '../compliance/cloud-outcome';
 import { CloudNotSentError, KEPT_ON_DEVICE_MESSAGE } from '../compliance/errors';
@@ -171,7 +172,7 @@ export async function createInsights(options: {
       sentToCloud: false,
       outcome: 'failed',
       delivery: error instanceof CloudDeliveryError ? error.delivery : 'unknown',
-      detail: error instanceof CloudDeliveryError ? error.message : null,
+      detail: error instanceof CloudDeliveryError ? cloudProcessingDetail(error) : null,
       note: 'Local template shown.',
     };
   }

@@ -28,6 +28,7 @@ vi.mock('./pdf/render-page', () => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -35,6 +36,18 @@ afterEach(() => {
   sessionStorage.clear();
   localStorage.clear();
 });
+
+function mountApp(): void {
+  vi.resetModules();
+  const html = readFileSync('index.html', 'utf8');
+  document.body.innerHTML = html.match(/<body>([\s\S]*)<\/body>/)?.[1] ?? '';
+  window.history.replaceState(null, '', '/');
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  for (const key of ['API_KEY', 'AUTH_DOMAIN', 'PROJECT_ID', 'STORAGE_BUCKET', 'MESSAGING_SENDER_ID', 'APP_ID']) {
+    vi.stubEnv(`VITE_FIREBASE_${key}`, 'fictional-test-config');
+  }
+
+}
 
 it.each([
   { availability: 'available', fails: false, usesModel: true },
@@ -48,14 +61,7 @@ it.each([
   fails,
   usesModel,
 }) => {
-  vi.resetModules();
-  const html = readFileSync('index.html', 'utf8');
-  document.body.innerHTML = html.match(/<body>([\s\S]*)<\/body>/)?.[1] ?? '';
-  window.history.replaceState(null, '', '/');
-  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
-  for (const key of ['API_KEY', 'AUTH_DOMAIN', 'PROJECT_ID', 'STORAGE_BUCKET', 'MESSAGING_SENDER_ID', 'APP_ID']) {
-    vi.stubEnv(`VITE_FIREBASE_${key}`, 'fictional-test-config');
-  }
+  mountApp();
 
   // Even a previously granted text permission must not select hybrid inference.
   sessionStorage.setItem(SESSION_CONSENT_KEY, JSON.stringify({ text: 'granted' }));
@@ -80,6 +86,8 @@ it.each([
 
   await import('./main');
   document.getElementById('load-sample')?.click();
+  expect(document.getElementById('analysis-progress')?.textContent).toContain('Parsing statement');
+  document.getElementById('load-sample')?.click();
   await vi.waitFor(() => expect(window.location.hash).toBe('#results'));
 
   const { getGenerativeModel, InferenceMode } = await import('firebase/ai');
@@ -92,7 +100,7 @@ it.each([
   expect(badge).toContain(usesModel && !fails ? 'AI on your phone' : 'Basic sorting (no AI)');
   expect(document.body.textContent?.includes('Test model summary')).toBe(usesModel && !fails);
   if (usesModel) {
-    expect(prompt).toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledTimes(3);
   } else {
     expect(create).not.toHaveBeenCalled();
   }
@@ -100,3 +108,70 @@ it.each([
   expect(document.querySelector('dialog[open]')).toBeNull();
   expect(document.getElementById('analysis-status')?.textContent).toContain('Nothing was sent.');
 });
+
+it.each(['blocked', 'declined', 'failed', 'insights-declined', 'timeout'] as const)(
+  'preserves the successful dashboard when cloud improvement is %s',
+  async (mode) => {
+    mountApp();
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(
+      mode === 'blocked' ? ['en-US', 'en-GB'] : ['en-US'],
+    );
+    const prompt = vi.fn().mockImplementation((_input: unknown, options: { responseConstraint: { properties: object } }) => {
+      if ('categorizations' in options.responseConstraint.properties) {
+        return JSON.stringify({ categorizations: Array.from({ length: 20 }, () => ({ merchant: 'Sample', category: 'groceries' })) });
+      }
+      return JSON.stringify({ summary: 'Previously successful local summary', insights: ['Local insight'] });
+    });
+    vi.stubGlobal('LanguageModel', {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: vi.fn().mockResolvedValue({ prompt, destroy: vi.fn() }),
+    });
+    const hybrid = await import('./analyze/firebase-model');
+    const generateContent = vi.fn().mockResolvedValue({
+      text: JSON.stringify({ categorizations: Array.from({ length: 20 }, () => ({ merchant: 'Sample', category: 'other' })) }),
+      inferenceSource: 'in_cloud',
+    });
+    if (mode === 'timeout') generateContent.mockImplementation(() => new Promise(() => {}));
+    const openHybrid = vi.spyOn(hybrid, 'firebaseHybridMerchantModel');
+    if (mode === 'failed') {
+      openHybrid.mockRejectedValue(new Error('Fictional service diagnostic'));
+    } else {
+      openHybrid.mockResolvedValue({ generateContent });
+    }
+    const insights = await import('./analyze/firebase-insights');
+    const openInsights = vi.spyOn(insights, 'firebaseHybridInsightsModel');
+
+    await import('./main');
+    document.getElementById('load-sample')?.click();
+    await vi.waitFor(() => expect(window.location.hash).toBe('#results'));
+    const result = () => ['analysis-status', 'result-chip-row', 'transaction-rows', 'insights-summary']
+      .map((id) => document.getElementById(id)?.textContent);
+    const original = result();
+    expect(original).toContain('Previously successful local summary');
+
+    document.getElementById('improve-cloud')?.click();
+    if (mode !== 'blocked') {
+      await vi.waitFor(() => expect(document.getElementById('consent-purpose')?.textContent).toBe('Categorization'));
+      if (mode === 'declined') {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      } else {
+        const accept = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+          .find((button) => button.textContent === 'Send redacted text');
+        expect(accept).toBeDefined();
+        document.getElementById('improve-cloud')?.click();
+        if (mode === 'timeout') vi.useFakeTimers();
+        accept?.click();
+        if (mode === 'timeout') await vi.advanceTimersByTimeAsync(30_000);
+      }
+    }
+    if (mode === 'insights-declined') {
+      await vi.waitFor(() => expect(document.getElementById('consent-purpose')?.textContent).toBe('Spending insights'));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
+    await vi.waitFor(() => expect(document.getElementById('cloud-send-detail')?.textContent).toMatch(/results are still here/));
+    expect(result()).toEqual(original);
+    expect(openHybrid).toHaveBeenCalledTimes(mode === 'blocked' || mode === 'declined' ? 0 : 1);
+    expect(openInsights).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('Fictional service diagnostic');
+  },
+);
