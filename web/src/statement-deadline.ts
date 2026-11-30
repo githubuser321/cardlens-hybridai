@@ -1,6 +1,6 @@
 export const PDF_DEADLINE_MS = 45_000;
-export const MODEL_CALL_MS = 8_000;
-export const LOCAL_ANALYSIS_MS = 24_000;
+export const MODEL_CALL_MS = 20_000;
+export const LOCAL_ANALYSIS_MS = 60_000;
 
 export class StatementDeadlineError extends Error {}
 
@@ -28,5 +28,22 @@ export async function beforeDeadline<T>(
     clearTimeout(timer);
     signal.removeEventListener('abort', stopWaiting);
     parent?.removeEventListener('abort', cancel);
+  }
+}
+
+let modelPending = false;
+
+export function modelAttemptPending(): boolean {
+  return modelPending;
+}
+
+/** Keep the slot until the SDK promise settles, even if its caller has stopped waiting. */
+export async function runModelAttempt<T>(work: () => Promise<T>): Promise<T> {
+  if (modelPending) throw new Error('A previous model request is still running.');
+  modelPending = true;
+  try {
+    return await work();
+  } finally {
+    modelPending = false;
   }
 }

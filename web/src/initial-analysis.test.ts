@@ -244,11 +244,11 @@ it('keeps the demo stage beside the initiating button through on-device analysis
   expect(stage?.textContent).toBe('');
 });
 
-function selectFictionalPdf(): void {
+function selectFictionalPdf(file = new File(['Fictional test document'], 'fictional.pdf', { type: 'application/pdf' })): void {
   const input = document.querySelector<HTMLInputElement>('#pdf-file')!;
   Object.defineProperty(input, 'files', {
     configurable: true,
-    value: [new File(['Fictional test document'], 'fictional.pdf', { type: 'application/pdf' })],
+    value: [file],
   });
   input.dispatchEvent(new Event('change'));
 }
@@ -262,11 +262,12 @@ it('finishes a three-page upload with correct local totals when the second infer
   vi.mocked(extractPdfLines).mockResolvedValue(pages);
   const request = vi.fn().mockRejectedValue(new Error('Unexpected network request'));
   vi.stubGlobal('fetch', request);
+  let finish!: (text: string) => void;
   const prompt = vi.fn()
     .mockResolvedValueOnce(JSON.stringify({
       categorizations: Array.from({ length: 20 }, () => ({ merchant: 'Fictional Grocery', category: 'other' })),
     }))
-    .mockImplementation(() => new Promise(() => {}));
+    .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   vi.stubGlobal('LanguageModel', {
     availability: vi.fn().mockResolvedValue('available'),
     create: vi.fn().mockResolvedValue({ prompt, destroy: vi.fn() }),
@@ -286,7 +287,7 @@ it('finishes a three-page upload with correct local totals when the second infer
   await vi.advanceTimersByTimeAsync(10);
   expect(uploadStage?.textContent).toContain('Categorizing');
   expect(prompt).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(8_000);
+  await vi.advanceTimersByTimeAsync(20_000);
   expect(window.location.hash).toBe('#results');
   expect(document.getElementById('metric-total')?.textContent).toMatch(/306\.00/);
   expect(document.getElementById('metric-count')?.textContent).toBe('30');
@@ -296,6 +297,16 @@ it('finishes a three-page upload with correct local totals when the second infer
   expect(extractPdfLines).toHaveBeenCalledTimes(1);
   expect(request).not.toHaveBeenCalled();
   expect(input.disabled).toBe(false);
+
+  vi.mocked(extractPdfLines).mockResolvedValue([['01/12/26 Fictional Replacement ILS 12.00']]);
+  selectFictionalPdf();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.getElementById('metric-total')?.textContent).toMatch(/12\.00/);
+  expect(document.getElementById('analysis-status')?.textContent).toContain('A previous model request is still running');
+  expect(prompt).toHaveBeenCalledTimes(2);
+  finish(JSON.stringify({ categorizations: [{ merchant: 'Fictional Late Result', category: 'other' }] }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.getElementById('metric-total')?.textContent).toMatch(/12\.00/);
 });
 
 it('cancels a stuck PDF reader, ignores its late result, and refuses a PDF with no transactions', async () => {
@@ -327,7 +338,7 @@ it('bounds the whole local inference stage across successive batches', async () 
   const prompt = vi.fn(() => new Promise<string>((resolve) => {
     setTimeout(() => resolve(JSON.stringify({
       categorizations: Array.from({ length: 20 }, () => ({ merchant: 'Fictional Grocery', category: 'other' })),
-    })), 7_000);
+    })), 17_000);
   }));
   vi.stubGlobal('LanguageModel', {
     availability: vi.fn().mockResolvedValue('available'),
@@ -336,7 +347,7 @@ it('bounds the whole local inference stage across successive batches', async () 
   await import('./main');
   vi.useFakeTimers();
   selectFictionalPdf();
-  await vi.advanceTimersByTimeAsync(24_100);
+  await vi.advanceTimersByTimeAsync(60_100);
   expect(window.location.hash).toBe('#results');
   expect(prompt).toHaveBeenCalledTimes(4);
   expect(document.getElementById('metric-count')?.textContent).toBe('100');
@@ -401,8 +412,84 @@ it('cannot publish local fallback results after cancellation during insights', a
   await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
   document.getElementById('cancel-upload')?.click();
   await vi.waitFor(() => expect(document.getElementById('upload-stage')?.textContent).toContain('canceled'));
-  finish(JSON.stringify({ summary: 'Late fictional result', insights: ['Late fictional insight'] }));
-  await Promise.resolve();
   expect(document.getElementById('dashboard')?.hidden).toBe(true);
   expect(window.location.hash).not.toBe('#results');
+
+  vi.mocked(extractPdfLines).mockResolvedValue([['02/10/26 Fictional Replacement ILS 40.00']]);
+  selectFictionalPdf();
+  await vi.waitFor(() => expect(document.getElementById('metric-total')?.textContent).toMatch(/40\.00/));
+  expect(prompt).toHaveBeenCalledTimes(2);
+  finish(JSON.stringify({ summary: 'Late fictional result', insights: ['Late fictional insight'] }));
+  await Promise.resolve();
+  expect(document.getElementById('metric-total')?.textContent).toMatch(/40\.00/);
+  expect(document.getElementById('insights-summary')?.textContent).not.toContain('Late');
+
+});
+
+it.each(['canceled', 'invalid', 'unsupported', 'failed'] as const)(
+  'keeps the last successful dashboard and statement text when a replacement is %s',
+  async (mode) => {
+    mountApp();
+    const { extractPdfLines } = await import('./pdf/extract-text');
+    vi.mocked(extractPdfLines).mockResolvedValueOnce([['01/10/26 Fictional Original ILS 15.30']]);
+    await import('./main');
+    selectFictionalPdf();
+    await vi.waitFor(() => expect(document.getElementById('metric-total')?.textContent).toMatch(/15\.30/));
+    const prior = () => ['metric-total', 'transaction-rows', 'insights-summary', 'pdf-lines']
+      .map((id) => document.getElementById(id)?.textContent);
+    const original = prior();
+    let finish: ((pages: string[][]) => void) | undefined;
+
+    if (mode === 'canceled') {
+      vi.mocked(extractPdfLines).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      selectFictionalPdf();
+      document.getElementById('cancel-upload')?.click();
+    } else if (mode === 'invalid') {
+      selectFictionalPdf(new File(['Fictional unsupported file'], 'fictional.txt', { type: 'text/plain' }));
+    } else {
+      if (mode === 'failed') vi.mocked(extractPdfLines).mockRejectedValueOnce(new Error('Fictional PDF error'));
+      else vi.mocked(extractPdfLines).mockResolvedValueOnce([['Fictional file with no transaction rows']]);
+      selectFictionalPdf();
+    }
+    const expectedStatus = {
+      canceled: /processing canceled/,
+      invalid: /Choose a PDF/,
+      unsupported: /Unsupported statement format/,
+      failed: /Could not read this PDF/,
+    }[mode];
+    await vi.waitFor(() => expect(document.getElementById('upload-stage')?.textContent).toMatch(expectedStatus));
+    await vi.waitFor(() => expect(document.getElementById('upload-spinner')?.hidden).toBe(true));
+    finish?.([['03/10/26 Fictional Canceled ILS 99.00']]);
+    await Promise.resolve();
+    expect(document.getElementById('dashboard')?.hidden).toBe(false);
+    expect(prior()).toEqual(original);
+  },
+);
+
+it('finishes the English demo when each on-device call takes twelve seconds', async () => {
+  mountApp();
+  localStorage.setItem(FIRST_RUN_STORAGE_KEY, JSON.stringify({
+    continuedAt: '2026-11-19T00:00:00.000Z', textVersion: '2026-11-15',
+  }));
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  vi.mocked(extractPdfLines).mockResolvedValue([['01/10/26 Fictional Cafe USD 10.00']]);
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Fictional PDF')));
+  const prompt = vi.fn().mockImplementation((_input: unknown, options: { responseConstraint: { properties: object } }) =>
+    new Promise<string>((resolve) => setTimeout(() => resolve(JSON.stringify(
+      'categorizations' in options.responseConstraint.properties
+        ? { categorizations: [{ merchant: 'Fictional Cafe', category: 'dining' }] }
+        : { summary: 'Fictional local demo insight', insights: ['Fictional detail'] },
+    )), 12_000)));
+  vi.stubGlobal('LanguageModel', {
+    availability: vi.fn().mockResolvedValue('available'),
+    create: vi.fn().mockResolvedValue({ prompt, destroy: vi.fn() }),
+  });
+  await import('./main');
+  vi.useFakeTimers();
+  document.getElementById('load-demo')?.click();
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(prompt).toHaveBeenCalledTimes(2);
+  expect(window.location.hash).toBe('#results');
+  expect(document.getElementById('insights-summary')?.textContent).toBe('Fictional local demo insight');
+  expect(document.getElementById('result-chip-row')?.textContent).toMatch(/AI on/);
 });
