@@ -498,7 +498,7 @@ function fillSpendCard(view: DashboardView): void {
       new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1)),
     )
     : '';
-  text('summary-month', monthName ? ` in ${monthName}` : '');
+  text('summary-month', monthName ? ` in ${monthName}` : months.size > 1 ? ` on this statement (${months.size} months)` : '');
   const top = currencyTotals.length === 1 ? view.aggregates.categoryTotals[0] : undefined;
   text('summary-top', top ? `Top category: ${formatCategory(top.category)}` : '');
   text('summary-subs', subscriptionSummary(statementSubscriptions(view)));

@@ -687,8 +687,17 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
     const online = isBrowserOnline();
     const access = currentAccess();
     showBanner(access.banner);
-    if (!allowCloud && access.useOnDevice && parsed.length > 0) progress('Checking on-device AI availability…');
-    const localReady = !allowCloud && access.useOnDevice && parsed.length > 0
+    const prepared = prepareCategorization(parsed, lines);
+    const canTryLocal = !allowCloud && access.useOnDevice && parsed.length > 0;
+    // The SDK requests English text capability. Availability does not certify Hebrew input.
+    let localSkip = canTryLocal && parsed.some(({ merchant }) => /\p{Script=Hebrew}/u.test(merchant))
+      ? 'The on-device model is configured for English. Local rules were used for Hebrew merchant text.'
+      : '';
+    if (canTryLocal && !localSkip && prepared.batches.some(({ prompt }) => !fitsLocalPrompt(prompt))) {
+      localSkip = 'The categorization input exceeded the on-device prompt budget. Local rules were used.';
+    }
+    if (canTryLocal && !localSkip) progress('Checking on-device AI availability…');
+    const localReady = canTryLocal && !localSkip
       && await beforeDeadline(signal, 2_000, () => probeDeviceAvailability(browserAvailabilitySources()))
         .then((availability) => availability === 'available', () => { localFailed = true; return false; });
     signal?.throwIfAborted();
@@ -696,6 +705,10 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
       async generateContent(prompt) {
         try {
           const remaining = Math.min(MODEL_CALL_MS, localDeadline - performance.now());
+          if (!fitsLocalPrompt(prompt)) {
+            localSkip = 'An input exceeded the on-device prompt budget. Local results are shown.';
+            throw new Error('Local model unavailable.');
+          }
           if (localFailed || remaining <= 0) throw new Error('Local model unavailable.');
           return await beforeDeadline(signal, remaining, () => onlyOnDevice(model).generateContent(prompt));
         } catch {
@@ -704,7 +717,6 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
         }
       },
     });
-    const prepared = prepareCategorization(parsed, lines);
     const approval = (purpose: 'categorization' | 'insights') => {
       const stage = purpose === 'categorization' ? 'categorization' : 'spending insights';
       return {
@@ -716,8 +728,7 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
           cloudSend?.processing(ticket ?? 0, stage);
         },
         blockReason(approved: boolean) {
-          signal?.throwIfAborted();
-    if (generation !== analysisGeneration) return 'The statement was cleared.';
+          if (generation !== analysisGeneration) return 'The statement was cleared.';
 
           const gate = compliance.cloudDecision(isBrowserOnline());
           if (!gate.enabled) return gate.message;
@@ -759,6 +770,7 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
       model: insightsModel,
       online,
     });
+    signal?.throwIfAborted();
     if (generation !== analysisGeneration) return { ok: false, message: 'The statement was cleared.' };
     recordAnalysis(analysis, insights, allowCloud);
     const outcomes = analysis.calls.map((call) => call.outcome === 'ok' && call.delivery === 'unknown'
@@ -800,8 +812,11 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
     });
     const cloudDetail = technicalDetails(analysis, insights);
     showDashboard({
-      status: !allowCloud && (localFailed || insights.outcome === 'failed')
-        ? `${copy.status} On-device AI could not finish. Local results are shown.` : copy.status,
+      status: [
+        copy.status,
+        localSkip || (!allowCloud && (localFailed || insights.outcome === 'failed')
+          ? 'On-device AI could not finish. Local results are shown.' : ''),
+      ].filter(Boolean).join(' '),
       cloudAsk,
       cloudDetail,
       transactions: analysis.transactions,
@@ -902,6 +917,11 @@ function recordAnalysis(
 function record(input: Omit<CloudLogEntry, 'id' | 'at'>): void {
   cloudLog.record(input);
   renderCloudLog(cloudLog.list());
+}
+
+/** Conservative application budget. The SDK does not expose a token count for local calls. */
+function fitsLocalPrompt(prompt: string): boolean {
+  return new TextEncoder().encode(prompt).byteLength <= 6_000;
 }
 
 function onlyOnDevice(model: TextModel): TextModel {

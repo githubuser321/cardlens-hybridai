@@ -356,3 +356,53 @@ it('bounds the PDF reader and leaves no totals when extraction takes too long', 
   expect(document.getElementById('dashboard')?.hidden).toBe(true);
   expect(vi.mocked(extractPdfLines).mock.calls[0]?.[1]?.aborted).toBe(true);
 });
+
+it.each(['Hebrew merchants', 'oversized prompts'])('uses local sorting for %s without attempting inference', async (kind) => {
+  mountApp();
+  const merchant = kind === 'Hebrew merchants' ? '\u05D7\u05E0\u05D5\u05EA \u05D1\u05D3\u05D9\u05E7\u05D4' : 'Fictional Merchant '.repeat(20);
+  const months = [[1, 23], [2, 23], [3, 22]];
+  const pages = months.map(([page, count]) => Array.from({ length: count ?? 0 }, (_, index) =>
+    `${index + 1}/${page === 1 ? '09' : '10'}/26 ${merchant} ILS 10.00`));
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  vi.mocked(extractPdfLines).mockResolvedValue(pages);
+  const create = vi.fn();
+  const request = vi.fn().mockRejectedValue(new Error('Unexpected network request'));
+  vi.stubGlobal('fetch', request);
+  vi.stubGlobal('LanguageModel', { availability: vi.fn().mockResolvedValue('available'), create });
+  sessionStorage.setItem(SESSION_CONSENT_KEY, JSON.stringify({ text: 'granted' }));
+
+  await import('./main');
+  selectFictionalPdf();
+  await vi.waitFor(() => expect(window.location.hash).toBe('#results'));
+  expect(document.getElementById('metric-count')?.textContent).toBe('68');
+  expect(document.getElementById('metric-total')?.textContent).toMatch(/680\.00/);
+  expect(document.getElementById('summary-month')?.textContent).toBe(' on this statement (2 months)');
+  expect(document.getElementById('analysis-status')?.textContent).toMatch(/configured for English|prompt budget/);
+  expect(document.getElementById('result-chip-row')?.textContent).toContain('Basic sorting');
+  expect(create).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('cannot publish local fallback results after cancellation during insights', async () => {
+  mountApp();
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  vi.mocked(extractPdfLines).mockResolvedValue([['01/10/26 Fictional Bookshop ILS 10.00']]);
+  let finish!: (text: string) => void;
+  const prompt = vi.fn()
+    .mockResolvedValueOnce(JSON.stringify({ categorizations: [{ merchant: 'Fictional Bookshop', category: 'shopping' }] }))
+    .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  vi.stubGlobal('LanguageModel', {
+    availability: vi.fn().mockResolvedValue('available'),
+    create: vi.fn().mockResolvedValue({ prompt, destroy: vi.fn() }),
+  });
+  await import('./main');
+  selectFictionalPdf();
+  await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
+  document.getElementById('cancel-upload')?.click();
+  await vi.waitFor(() => expect(document.getElementById('upload-stage')?.textContent).toContain('canceled'));
+  finish(JSON.stringify({ summary: 'Late fictional result', insights: ['Late fictional insight'] }));
+  await Promise.resolve();
+  expect(document.getElementById('dashboard')?.hidden).toBe(true);
+  expect(window.location.hash).not.toBe('#results');
+});
