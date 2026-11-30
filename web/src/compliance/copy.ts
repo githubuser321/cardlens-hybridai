@@ -4,7 +4,7 @@ export const CONSENT_TEXT_VERSION = '2026-11-15-free-b';
 export const CLOUD_TEXT_TITLE_EN = 'Analyze in the cloud?';
 
 export const CLOUD_TEXT_BODY_EN =
-  'This device can\'t finish the analysis on its own. If you agree, CardLens will remove your name, address and card/account numbers, and send the remaining statement text to Google\'s Gemini API to analyze it. Nothing is stored on CardLens servers. On Google\'s free tier, Google may use this text to improve its products and human reviewers may read it.';
+  'If you agree, CardLens may send the redacted prompts shown below to Google\'s Gemini API. Categorization uses merchant text. Insights use a separate prompt with financial summaries and subscription details. Nothing is stored on CardLens servers. On Google\'s free tier, Google may use this text to improve its products and human reviewers may read it.';
 
 export const FREE_TIER_TEXT_SENTENCE_EN =
   'On Google\'s free tier, Google may use this text to improve its products and human reviewers may read it.';

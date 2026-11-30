@@ -30,7 +30,7 @@ import { legalDocument } from '../legal/documents';
 import { PRIVACY_EMAIL } from '../legal/placeholders';
 import { renderLegalDocument } from '../legal/render';
 import { pageFromPath } from '../legal/route';
-import { askImageConsent, askTextConsent } from './consent-dialog';
+import { askImageConsent, askTextConsent, type TextConsentPurpose } from './consent-dialog';
 import { formatTimestamp } from './format';
 
 export interface CloudDecision {
@@ -46,7 +46,7 @@ export interface ComplianceHandle {
   /** Text consent already stored for this tab. Does not open a dialog. */
   textConsentGranted(): boolean;
   setRemote(remote: { fetched: boolean; value: boolean | null }): void;
-  requestTextConsent(preview: string): Promise<boolean>;
+  requestTextConsent(preview: string, purpose?: TextConsentPurpose): Promise<boolean>;
   requestImageConsent(previewUrl: string): Promise<boolean>;
   /** Records the first-run terms acknowledgement. Does not grant cloud consent. */
   acceptFirstRun(): void;
@@ -161,18 +161,19 @@ export function mountCompliance(options: {
       remote = next;
       paint();
     },
-    async requestTextConsent(preview: string) {
+    async requestTextConsent(preview: string, purpose?: TextConsentPurpose) {
       const consent = readConsent(store);
       const session = readSessionConsent(sessionStore);
       const permission = textCloudPermission(consent, session);
       if (permission === 'deny') {
         return false;
       }
-      if (permission === 'allow') {
-        return true;
+      const granted = await askTextConsent({ preview, purpose });
+      const current = readConsent(store);
+      if (textCloudPermission(current, readSessionConsent(sessionStore)) === 'deny') {
+        return false;
       }
-      const granted = await askTextConsent({ preview });
-      const next = recordConsentChoice(consent, {
+      const next = recordConsentChoice(current, {
         kind: 'cloud-text',
         decision: granted ? 'granted' : 'declined',
         at: new Date().toISOString(),

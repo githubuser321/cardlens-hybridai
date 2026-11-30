@@ -89,6 +89,20 @@ describe('session cloud controls', () => {
     expect(document.getElementById('session-cloud-on')?.hidden).toBe(false);
   });
 
+  it('previews a new payload even after a previous grant in the same tab', async () => {
+    sessionStorage.setItem(SESSION_CONSENT_KEY, JSON.stringify({ text: 'granted' }));
+    const handle = mount();
+    const prompt = 'Categorize these fictional merchants: Harbor Grocery';
+    const pending = handle.requestTextConsent(prompt);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const preview = document.getElementById('consent-preview');
+    expect(preview?.textContent).toBe(prompt);
+    expect(preview?.hidden).toBe(false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await expect(pending).resolves.toBe(false);
+  });
+
   it('still refuses cloud after re-enable when the saved preference is never', async () => {
     localStorage.setItem(CONSENT_STORAGE_KEY, JSON.stringify({ preference: 'never', records: [] }));
     sessionStorage.setItem(SESSION_CONSENT_KEY, JSON.stringify({ text: 'off' }));

@@ -1,3 +1,4 @@
+import type { Delivery } from './compliance/cloud-outcome';
 import type { InferenceSourceTag } from './inference-source';
 import type { RedactionReport } from './redact/redact';
 
@@ -9,6 +10,7 @@ export interface CloudLogEntry {
   purpose: CloudPurpose;
   inferenceSource: InferenceSourceTag;
   sentToCloud: boolean;
+  delivery?: Delivery;
   report: RedactionReport;
   payloadText: string;
   note: string;
@@ -19,6 +21,7 @@ export interface CloudLogInput {
   purpose: CloudPurpose;
   inferenceSource: InferenceSourceTag;
   sentToCloud: boolean;
+  delivery?: Delivery;
   report: RedactionReport;
   payloadText: string;
   note: string;
@@ -47,6 +50,7 @@ export function createCloudLog(now: () => Date = () => new Date()): CloudLog {
         purpose: input.purpose,
         inferenceSource: input.inferenceSource,
         sentToCloud: input.sentToCloud,
+        delivery: input.delivery,
         report: input.report,
         payloadText: input.payloadText,
         note: input.note,
@@ -61,13 +65,18 @@ export function createCloudLog(now: () => Date = () => new Date()): CloudLog {
 
 export function cloudLogSummary(entries: readonly CloudLogEntry[]): string {
   if (entries.length === 0) {
-    return 'Nothing has been sent. Load a statement to record the redacted payload.';
+    return 'No payloads recorded.';
   }
   const sent = entries.filter((entry) => entry.sentToCloud).length;
+  const unknown = entries.filter((entry) => entry.delivery === 'unknown').length;
+  if (unknown > 0) {
+    return `${entries.length} payloads recorded. ${sent} confirmed sent to the cloud. Delivery could not be confirmed for ${unknown}.`;
+  }
   const noun = entries.length === 1 ? 'payload' : 'payloads';
+  const label = entries.some((entry) => entry.purpose === 'scan') ? noun : `redacted ${noun}`;
   if (sent === 0) {
-    return `${entries.length} redacted ${noun} recorded. None were sent to the cloud.`;
+    return `${entries.length} ${label} recorded. None were sent to the cloud.`;
   }
   const sentNoun = sent === 1 ? 'was' : 'were';
-  return `${entries.length} redacted ${noun} recorded. ${sent} ${sentNoun} sent to the cloud.`;
+  return `${entries.length} ${label} recorded. ${sent} ${sentNoun} sent to the cloud.`;
 }

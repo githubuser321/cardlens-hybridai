@@ -1,5 +1,6 @@
+import { cloudProcessingDetail } from '../analyze/approved-model';
 import type { Aggregates } from '../analyze/aggregates';
-import { safeTechnicalDetail, type CallOutcome } from '../compliance/cloud-outcome';
+import { CloudDeliveryError, type CallOutcome, type Delivery } from '../compliance/cloud-outcome';
 import { CloudNotSentError, KEPT_ON_DEVICE_MESSAGE } from '../compliance/errors';
 import { formatInferenceSource, type InferenceSourceTag } from '../inference-source';
 import type { RedactionReport } from '../redact/redact';
@@ -22,10 +23,12 @@ export interface InsightsResult {
   callSource: InferenceSourceTag | null;
   sentToCloud: boolean;
   payloadText: string;
+  prompt: string;
+  delivery: Delivery;
   report: RedactionReport;
   note: string;
   outcome: CallOutcome | 'skipped';
-  /** Raw failure text for a disclosure. Null when there is nothing technical to show. */
+  /** Safe failure detail, when available. */
   detail: string | null;
 }
 
@@ -78,7 +81,8 @@ export async function createInsights(options: {
   const local = localInsights({ ...options, subscriptions });
   const online = options.online !== false;
   const model = options.model ?? null;
-  const shared = { payloadText: redacted.text, report: redacted.report };
+  const prompt = buildInsightsPrompt(redacted.text);
+  const shared = { payloadText: redacted.text, prompt, report: redacted.report };
 
   if (!model) {
     return {
@@ -89,15 +93,17 @@ export async function createInsights(options: {
       callSource: null,
       sentToCloud: false,
       outcome: 'skipped',
+      delivery: 'local',
       detail: null,
       note: 'Written on this device. No AI was used.',
     };
   }
 
   try {
-    const response = await model.generateContent(buildInsightsPrompt(redacted.text));
+    const response = await model.generateContent(prompt);
     const callSource = formatInferenceSource(response.inferenceSource);
     const sentToCloud = callSource === 'IN_CLOUD';
+    const delivery = sentToCloud ? 'sent' : callSource === 'ON_DEVICE' ? 'local' : 'unknown';
     if (!online && sentToCloud) {
       return {
         ...shared,
@@ -105,6 +111,7 @@ export async function createInsights(options: {
         insights: local.insights,
         inferenceSource: 'RULES',
         callSource,
+        delivery,
         sentToCloud: true,
         outcome: 'blocked',
         detail: null,
@@ -119,22 +126,23 @@ export async function createInsights(options: {
         insights: parsed.insights,
         inferenceSource: callSource,
         callSource,
+        delivery,
         sentToCloud,
         outcome: 'ok',
         detail: null,
         note: insightsCallNote(callSource),
       };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Insights response was unusable';
+    } catch {
       return {
         ...shared,
         summary: local.summary,
         insights: local.insights,
         inferenceSource: 'RULES',
         callSource,
+        delivery,
         sentToCloud,
         outcome: 'failed',
-        detail: safeTechnicalDetail(message),
+        detail: null,
         note: sentToCloud
           ? 'Local template shown. The cloud response could not be used.'
           : 'Local template shown.',
@@ -150,11 +158,11 @@ export async function createInsights(options: {
         callSource: null,
         sentToCloud: false,
         outcome: error.message === KEPT_ON_DEVICE_MESSAGE ? 'declined' : 'blocked',
+        delivery: error.message === KEPT_ON_DEVICE_MESSAGE ? 'declined' : 'blocked',
         detail: null,
         note: error.message,
       };
     }
-    const raw = error instanceof Error ? error.message : 'Insights call failed';
     return {
       ...shared,
       summary: local.summary,
@@ -163,7 +171,8 @@ export async function createInsights(options: {
       callSource: null,
       sentToCloud: false,
       outcome: 'failed',
-      detail: safeTechnicalDetail(raw, redacted.text),
+      delivery: error instanceof CloudDeliveryError ? error.delivery : 'unknown',
+      detail: error instanceof CloudDeliveryError ? cloudProcessingDetail(error) : null,
       note: 'Local template shown.',
     };
   }
@@ -174,7 +183,7 @@ function insightsCallNote(source: InferenceSourceTag): string {
     return 'Insights ran on this device.';
   }
   if (source === 'IN_CLOUD') {
-    return 'Insights ran in the cloud after on-device inference was unavailable. The body is the redacted aggregate only.';
+    return 'Insights ran in the cloud after on-device inference was unavailable. The prompt includes a redacted aggregate.';
   }
-  return 'Insights used the local template. The body is the redacted aggregate only.';
+  return 'Insights used the local template. The prompt includes a redacted aggregate.';
 }

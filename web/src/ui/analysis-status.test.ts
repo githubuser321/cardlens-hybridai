@@ -25,7 +25,7 @@ describe('cloud failure copy', () => {
     expect(copy.alert).toBe(CLOUD_FAILED_ALERT);
     expect(copy.alert).not.toMatch(/https?:\/\/|App Check token|fetch-error/);
     expect(copy.status).not.toMatch(/https?:\/\/|App Check token/);
-    expect(notSentMentions(`${copy.status} ${copy.alert ?? ''}`)).toBe(1);
+    expect(notSentMentions(`${copy.status} ${copy.alert ?? ''}`)).toBe(0);
     expect(badgeForCloudAsk(ask).label).toBe('Cloud unavailable');
   });
 

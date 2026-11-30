@@ -16,15 +16,18 @@ export function firebaseOnDeviceInsightsModel(): InsightsModel {
 }
 
 /** Hybrid insights. Caller must already have consent for this exact aggregate. */
-export async function firebaseHybridInsightsModel(): Promise<InsightsModel> {
+export async function firebaseHybridInsightsModel() {
   const { redactedAggregates } = await getHybridModels();
   return {
-    async generateContent(prompt: string) {
-      const result = await redactedAggregates.generateContent(prompt);
-      return {
-        text: result.response.text(),
-        inferenceSource: result.response.inferenceSource,
-      };
+    async generateContent(prompt: string, signal?: AbortSignal) {
+      const result = await redactedAggregates.generateContent(prompt, { signal });
+      const { inferenceSource } = result.response;
+      try {
+        return { text: result.response.text(), inferenceSource };
+      } catch {
+        // The SDK reported the source even though the response text is unusable.
+        return { text: '', inferenceSource };
+      }
     },
   };
 }

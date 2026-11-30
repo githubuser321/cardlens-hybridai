@@ -24,7 +24,7 @@ export function explainSorting(source: InferenceSourceTag | 'LOCAL', context: So
   if (source === 'ON_DEVICE') {
     return {
       title: 'How this was sorted',
-      body: 'Sorted by AI built into your browser. Nothing left your device.',
+      body: 'Sorted by AI built into your browser.',
       action: null,
       actionLabel: null,
     };
@@ -40,7 +40,7 @@ export function explainSorting(source: InferenceSourceTag | 'LOCAL', context: So
   if (context.modelUnsupported) {
     return {
       title: BASIC_TITLE,
-      body: 'This browser doesn\'t have built-in AI yet, so CardLens sorted your charges with simple keyword rules. Your statement stayed on this device.',
+      body: 'This browser doesn\'t have built-in AI yet, so CardLens sorted your charges with simple keyword rules.',
       action: 'browsers',
       actionLabel: 'Which browsers have it?',
     };
@@ -48,7 +48,7 @@ export function explainSorting(source: InferenceSourceTag | 'LOCAL', context: So
   if (context.declined || context.preferenceNever || context.sessionOff || source === 'LOCAL') {
     return {
       title: BASIC_TITLE,
-      body: 'You chose to keep analysis on this device, so cloud AI wasn\'t used. Nothing was sent.',
+      body: 'You chose to keep analysis on this device. The displayed categories use local sorting.',
       action: 'settings',
       actionLabel: 'Change in Settings',
     };
@@ -56,7 +56,7 @@ export function explainSorting(source: InferenceSourceTag | 'LOCAL', context: So
   if (context.gate === 'restricted-locale' || context.gate === 'restricted-timezone' || context.gate === 'fetch-failed-restricted') {
     return {
       title: BASIC_TITLE,
-      body: 'Cloud AI isn\'t offered in your region yet, so we used basic sorting on this device. Nothing was sent.',
+      body: 'Cloud AI isn\'t offered in your region yet, so we used basic sorting on this device.',
       action: null,
       actionLabel: null,
     };
@@ -77,14 +77,14 @@ export function explainSorting(source: InferenceSourceTag | 'LOCAL', context: So
   ) {
     return {
       title: BASIC_TITLE,
-      body: 'Cloud AI isn\'t available right now, so we used basic sorting on this device. Nothing was sent.',
+      body: 'Cloud AI isn\'t available right now, so we used basic sorting on this device.',
       action: 'retry',
       actionLabel: 'Try again',
     };
   }
   return {
     title: BASIC_TITLE,
-    body: 'CardLens used basic sorting on this device. Nothing was sent.',
+    body: 'CardLens used basic sorting on this device.',
     action: 'retry',
     actionLabel: 'Try again',
   };

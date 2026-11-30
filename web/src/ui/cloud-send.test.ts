@@ -93,21 +93,55 @@ describe('cloud send state', () => {
     expect(els.label.textContent).toBe(CLOUD_SEND_IDLE_LABEL);
   });
 
-  it('shows a timeout without dropping a cloud result that arrives later', () => {
+  it('keeps Retry visible, disabled, and next to its stage while retrying', () => {
+    mountApp();
+    const els = elements();
+    const session = createCloudSendSession(els);
+    expect(els.button.nextElementSibling).toBe(els.banner);
+    const ticket = session.startPending('retry');
+    expect(els.retry.hidden).toBe(false);
+    expect(els.retry.disabled).toBe(true);
+    expect(els.retry.textContent).toBe('Retrying…');
+    expect(els.retry.getAttribute('aria-busy')).toBe('true');
+    expect(els.button.disabled).toBe(true);
+    expect(els.label.textContent).toBe(CLOUD_SEND_IDLE_LABEL);
+    expect(els.title.textContent).toBe('Preparing prompts…');
+    session.waiting(ticket, 'categorization');
+    expect(els.retry.textContent).toBe('Waiting for approval…');
+    expect(els.title.textContent).toBe('Waiting for categorization approval…');
+    session.processing(ticket, 'categorization');
+    expect(els.title.textContent).toBe('Processing categorization…');
+    session.fail(ticket);
+    expect(els.retry.disabled).toBe(false);
+    expect(els.retry.textContent).toBe('Retry');
+    expect(els.retry.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('separates approval and processing, and keeps a timeout terminal', () => {
     vi.useFakeTimers();
     mountApp();
     const els = elements();
     const session = createCloudSendSession(els);
     const ticket = session.startPending();
-    vi.advanceTimersByTime(30_000);
-    expect(session.phase()).toBe('error');
-    expect(els.title.textContent).toBe(CLOUD_SEND_ERROR_TITLE);
-    expect(els.detail.textContent).toBe(CLOUD_SEND_ERROR_BODY);
-    expect(els.technical?.hidden).toBe(true);
-    expect(els.retry.hidden).toBe(false);
+    expect(els.label.textContent).toBe('Preparing prompts…');
+    expect(els.spinner.hidden).toBe(false);
+    expect(els.title.textContent).toBe('Preparing prompts…');
+    session.waiting(ticket, 'categorization');
+    vi.advanceTimersByTime(120_000);
+    expect(session.phase()).toBe('approval');
+    expect(els.title.textContent).toContain('Waiting for categorization approval');
+    expect(els.spinner.hidden).toBe(true);
+    session.processing(ticket, 'categorization');
+    expect(els.title.textContent).toContain('Processing categorization');
+    expect(els.spinner.hidden).toBe(false);
+    session.waiting(ticket, 'spending insights');
+    expect(els.title.textContent).toContain('Waiting for spending insights approval');
+    session.processing(ticket, 'spending insights');
+    session.fail(ticket, 'Cloud AI timed out. Delivery could not be confirmed.');
     session.succeed(ticket);
-    expect(session.phase()).toBe('success');
-    expect(els.title.textContent).toBe(CLOUD_SEND_SUCCESS_TITLE);
+    expect(session.phase()).toBe('error');
+    expect(els.detail.textContent).toContain('Delivery could not be confirmed');
+    expect(els.detail.textContent).toContain('Your previous results are still here.');
   });
 
   it('treats a finished on-device call as success and a real failure as an error', () => {
@@ -147,12 +181,12 @@ describe('cloud send state', () => {
     expect(status?.hidden).toBe(true);
     applyCloudSendPhase(els, 'error', appCheck);
     expect(els.title.textContent).toBe(CLOUD_SEND_ERROR_TITLE);
-    expect(els.detail.textContent).toBe(CLOUD_SEND_ERROR_BODY);
-    expect(els.detail.textContent).not.toContain('App Check');
+    expect(els.detail.textContent).toContain('App Check did not return a usable token');
+    expect(els.detail.textContent).not.toContain('app-check/recaptcha-error');
     expect(els.technical?.hidden).toBe(false);
     expect(els.technical?.open).toBe(false);
     expect(els.technicalBody?.textContent).toContain('app-check/recaptcha-error');
-    expect(status?.hidden).toBe(false);
+    expect(status?.hidden).toBe(true);
   });
 
   it('honors the dev failure flag only while this build is a dev build', () => {

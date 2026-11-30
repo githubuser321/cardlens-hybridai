@@ -139,7 +139,7 @@ describe('explainer demo button', () => {
     expect(localStorage.getItem(FIRST_RUN_STORAGE_KEY)).toBeNull();
   });
 
-  it('starts the demo immediately when terms were already accepted, including from the header button', () => {
+  it('starts immediately from either button when terms are accepted and ignores a duplicate', async () => {
     mountApp();
     localStorage.setItem(FIRST_RUN_STORAGE_KEY, JSON.stringify({
       continuedAt: '2026-11-19T00:00:00.000Z',
@@ -158,6 +158,10 @@ describe('explainer demo button', () => {
     });
     wireDemoEntry(document, entry);
     (document.getElementById('empty-demo') as HTMLButtonElement).click();
+    expect(started).toEqual(['demo']);
+    (document.getElementById('load-demo') as HTMLButtonElement).click();
+    expect(started).toEqual(['demo']);
+    await flush();
     (document.getElementById('load-demo') as HTMLButtonElement).click();
     expect(started).toEqual(['demo', 'demo']);
   });
@@ -190,13 +194,9 @@ describe('explainer demo button', () => {
   });
 
   it('opens the existing cloud dialog from Improve with Cloud AI without a checked box', async () => {
-    let ran = false;
     const pending = openCloudImprovement({
-      lines: ['01/10/26 Netflix $15.49'],
+      prompts: ['Categorize these merchants: Netflix'],
       ask: (preview) => askTextConsent({ preview }),
-      run: async () => {
-        ran = true;
-      },
     });
     await flush();
     const dialog = document.querySelector('[role="dialog"]');
@@ -204,7 +204,6 @@ describe('explainer demo button', () => {
     const boxes = [...(dialog?.querySelectorAll('input[type="checkbox"]') ?? [])];
     expect(boxes.every((box) => (box as HTMLInputElement).checked === false)).toBe(true);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await pending;
-    expect(ran).toBe(false);
+    await expect(pending).resolves.toBe(false);
   });
 });
