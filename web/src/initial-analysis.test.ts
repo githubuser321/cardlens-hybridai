@@ -4,7 +4,8 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SESSION_CONSENT_KEY } from './compliance/storage-inventory';
+import { FIRST_RUN_STORAGE_KEY, SESSION_CONSENT_KEY } from './compliance/storage-inventory';
+import { SAMPLE_STATEMENT_LINES } from './parse/sample-statement';
 
 vi.mock('firebase/ai', async () => {
   // Use the Prompt API adapter from the browser build. Vitest otherwise loads the Node entry.
@@ -175,3 +176,70 @@ it.each(['blocked', 'declined', 'failed', 'insights-declined', 'timeout'] as con
     expect(document.body.textContent).not.toContain('Fictional service diagnostic');
   },
 );
+
+it.each(['load-demo', 'empty-demo'])('shows demo progress beside %s and restores it on failure', async (id) => {
+  mountApp();
+  let resolveDownload!: (response: Response) => void;
+  const fetchDemo = vi.fn(() => new Promise<Response>((resolve) => { resolveDownload = resolve; }));
+  vi.stubGlobal('fetch', fetchDemo);
+  await import('./main');
+  const button = document.querySelector<HTMLButtonElement>(`#${id}`)!;
+  const stage = document.getElementById(`${id}-stage`);
+  const alternate = document.querySelector<HTMLButtonElement>(id === 'load-demo' ? '#empty-demo' : '#load-demo');
+  button.click();
+  expect(button.textContent).toBe('Review terms…');
+  expect(button.disabled).toBe(true);
+  expect(stage?.hidden).toBe(false);
+  expect(stage?.textContent).toBe('Waiting for terms acceptance.');
+  expect(fetchDemo).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(document.getElementById('demo-terms-check')).not.toBeNull());
+  document.querySelector<HTMLInputElement>('#demo-terms-check')?.click();
+  document.getElementById('demo-terms-agree')?.click();
+  await vi.waitFor(() => expect(button.textContent).toBe('Loading demo…'));
+  expect(stage?.textContent).toBe('Loading the fictional demo statement.');
+  expect(alternate?.disabled).toBe(true);
+  alternate?.click();
+  button.click();
+  expect(fetchDemo).toHaveBeenCalledTimes(1);
+
+  resolveDownload(new Response(null, { status: 503 }));
+  await vi.waitFor(() => expect(stage?.textContent).toMatch(/could not be analyzed/));
+  expect(button.textContent).toBe('Try demo statement');
+  expect(button.disabled).toBe(false);
+  expect(alternate?.disabled).toBe(false);
+});
+
+it('keeps the demo stage beside the initiating button through on-device analysis', async () => {
+  mountApp();
+  localStorage.setItem(FIRST_RUN_STORAGE_KEY, JSON.stringify({
+    continuedAt: '2026-11-19T00:00:00.000Z',
+    textVersion: '2026-11-15',
+  }));
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  vi.mocked(extractPdfLines).mockResolvedValue([[...SAMPLE_STATEMENT_LINES]]);
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Fictional PDF')));
+  const button = document.querySelector<HTMLButtonElement>('#load-demo')!;
+  const stage = document.getElementById('load-demo-stage');
+  const stages: string[] = [];
+  const prompt = vi.fn().mockImplementation((_input: unknown, options: { responseConstraint: { properties: object } }) => {
+    expect(button.textContent).toBe('Analyzing demo…');
+    expect(button.disabled).toBe(true);
+    stages.push(stage?.textContent ?? '');
+    if ('categorizations' in options.responseConstraint.properties) {
+      return JSON.stringify({ categorizations: Array.from({ length: 20 }, () => ({ merchant: 'Sample', category: 'groceries' })) });
+    }
+    return JSON.stringify({ summary: 'Fictional demo summary', insights: ['Fictional insight'] });
+  });
+  vi.stubGlobal('LanguageModel', {
+    availability: vi.fn().mockResolvedValue('available'),
+    create: vi.fn().mockResolvedValue({ prompt, destroy: vi.fn() }),
+  });
+  await import('./main');
+  button.click();
+  expect(button.textContent).toBe('Loading demo…');
+  await vi.waitFor(() => expect(window.location.hash).toBe('#results'));
+  expect(stages).toContain('Categorizing transactions with on-device AI…');
+  expect(stages).toContain('Generating insights with on-device AI…');
+  expect(button.disabled).toBe(false);
+  expect(stage?.textContent).toBe('');
+});

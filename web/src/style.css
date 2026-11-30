@@ -1551,6 +1551,19 @@ label,
   padding: 0.95rem 1.05rem 1rem;
 }
 
+.spend-card .cloud-send {
+  margin-top: 0.75rem;
+}
+
+.hero-card .demo-stage {
+  color: #fff;
+}
+
+.hero-primary[aria-busy="true"],
+#cloud-send-retry[aria-busy="true"] {
+  opacity: 1;
+}
+
 .cloud-send.is-error {
   border-left-color: #b91c1c;
 }

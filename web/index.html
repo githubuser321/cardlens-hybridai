@@ -44,6 +44,7 @@
               <button type="button" id="load-demo" class="hero-primary">Try demo statement</button>
               <button type="button" id="hero-upload" class="hero-ghost">Upload my statement</button>
             </div>
+            <p id="load-demo-stage" class="note demo-stage" role="status" hidden></p>
             <p class="hero-trust">
               <svg class="trust-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2l8 3v6c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V5z"/></svg>
               <span id="hero-support" class="hero-support">Runs on your device. Cloud only if you agree.</span>
@@ -197,6 +198,7 @@
         <h2 id="empty-heading">No results yet</h2>
         <p>Try a sample statement to see what CardLens finds. It takes 5 seconds.</p>
         <button type="button" id="empty-demo" class="hero-primary">Try demo statement</button>
+        <p id="empty-demo-stage" class="note demo-stage" role="status" hidden></p>
         <button type="button" id="empty-upload" class="text-button">Upload my statement</button>
       </section>
 
@@ -213,18 +215,6 @@
           </details>
         </div>
         <p id="analysis-status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Load a statement to see categories. Nothing is sent until you do.</p>
-        <div id="cloud-send" class="cloud-send" role="status" aria-live="polite" hidden>
-          <p id="cloud-send-title" class="cloud-send-title"></p>
-          <p id="cloud-send-detail"></p>
-          <details id="cloud-send-tech" hidden>
-            <summary>Details</summary>
-            <p id="cloud-send-tech-body"></p>
-          </details>
-          <div class="cloud-send-actions">
-            <button type="button" id="cloud-send-retry" hidden>Retry</button>
-            <button type="button" id="cloud-send-dismiss" class="button-quiet" hidden>Dismiss</button>
-          </div>
-        </div>
         <div class="summary-card spend-card" id="metrics" hidden>
           <p class="summary-kicker">Your spending</p>
           <h2 id="summary-heading" class="summary-spent" tabindex="-1">You spent <span id="metric-total"></span><span id="summary-month"></span></h2>
@@ -240,6 +230,18 @@
             <span id="improve-cloud-spinner" class="cloud-spinner" hidden></span>
             <span id="improve-cloud-label">Improve with Cloud AI</span>
           </button>
+          <div id="cloud-send" class="cloud-send" role="status" aria-live="polite" hidden>
+            <p id="cloud-send-title" class="cloud-send-title"></p>
+            <p id="cloud-send-detail"></p>
+            <details id="cloud-send-tech" hidden>
+              <summary>Details</summary>
+              <p id="cloud-send-tech-body"></p>
+            </details>
+            <div class="cloud-send-actions">
+              <button type="button" id="cloud-send-retry" hidden>Retry</button>
+              <button type="button" id="cloud-send-dismiss" class="button-quiet" hidden>Dismiss</button>
+            </div>
+          </div>
           <p class="recaptcha-note recaptcha-on-card">
             <span id="recaptcha-results-line">This site is protected by reCAPTCHA.</span>
             <a id="recaptcha-results-more" href="/privacy#security">Learn how we use it</a>

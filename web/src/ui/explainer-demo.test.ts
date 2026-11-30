@@ -139,7 +139,7 @@ describe('explainer demo button', () => {
     expect(localStorage.getItem(FIRST_RUN_STORAGE_KEY)).toBeNull();
   });
 
-  it('starts the demo immediately when terms were already accepted, including from the header button', () => {
+  it('starts immediately from either button when terms are accepted and ignores a duplicate', async () => {
     mountApp();
     localStorage.setItem(FIRST_RUN_STORAGE_KEY, JSON.stringify({
       continuedAt: '2026-11-19T00:00:00.000Z',
@@ -158,6 +158,10 @@ describe('explainer demo button', () => {
     });
     wireDemoEntry(document, entry);
     (document.getElementById('empty-demo') as HTMLButtonElement).click();
+    expect(started).toEqual(['demo']);
+    (document.getElementById('load-demo') as HTMLButtonElement).click();
+    expect(started).toEqual(['demo']);
+    await flush();
     (document.getElementById('load-demo') as HTMLButtonElement).click();
     expect(started).toEqual(['demo', 'demo']);
   });

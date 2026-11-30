@@ -93,12 +93,39 @@ describe('cloud send state', () => {
     expect(els.label.textContent).toBe(CLOUD_SEND_IDLE_LABEL);
   });
 
+  it('keeps Retry visible, disabled, and next to its stage while retrying', () => {
+    mountApp();
+    const els = elements();
+    const session = createCloudSendSession(els);
+    expect(els.button.nextElementSibling).toBe(els.banner);
+    const ticket = session.startPending('retry');
+    expect(els.retry.hidden).toBe(false);
+    expect(els.retry.disabled).toBe(true);
+    expect(els.retry.textContent).toBe('Retrying…');
+    expect(els.retry.getAttribute('aria-busy')).toBe('true');
+    expect(els.button.disabled).toBe(true);
+    expect(els.label.textContent).toBe(CLOUD_SEND_IDLE_LABEL);
+    expect(els.title.textContent).toBe('Preparing prompts…');
+    session.waiting(ticket, 'categorization');
+    expect(els.retry.textContent).toBe('Waiting for approval…');
+    expect(els.title.textContent).toBe('Waiting for categorization approval…');
+    session.processing(ticket, 'categorization');
+    expect(els.title.textContent).toBe('Processing categorization…');
+    session.fail(ticket);
+    expect(els.retry.disabled).toBe(false);
+    expect(els.retry.textContent).toBe('Retry');
+    expect(els.retry.getAttribute('aria-busy')).toBe('false');
+  });
+
   it('separates approval and processing, and keeps a timeout terminal', () => {
     vi.useFakeTimers();
     mountApp();
     const els = elements();
     const session = createCloudSendSession(els);
     const ticket = session.startPending();
+    expect(els.label.textContent).toBe('Preparing prompts…');
+    expect(els.spinner.hidden).toBe(false);
+    expect(els.title.textContent).toBe('Preparing prompts…');
     session.waiting(ticket, 'categorization');
     vi.advanceTimersByTime(120_000);
     expect(session.phase()).toBe('approval');

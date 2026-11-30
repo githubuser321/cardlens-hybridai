@@ -73,7 +73,7 @@ import {
   devCloudFailureRequested,
   type CloudSendSession,
 } from './ui/cloud-send';
-import { createDemoEntry, wireDemoEntry } from './ui/demo-entry';
+import { createDemoEntry, setDemoFeedback, wireDemoEntry } from './ui/demo-entry';
 import { openSortPopover } from './ui/source-badge';
 import { isDemoStatementFile, setDemoStatementLink } from './ui/demo-statement-link';
 import { bindAppNav, focusUploadZone, showResultsView } from './ui/router';
@@ -127,8 +127,22 @@ const compliance = mountCompliance({
 });
 const demoEntry = createDemoEntry({
   termsAccepted: () => readFirstRun(localStorage) !== null,
-  startDemo() {
-    void runExclusive(() => loadDemoFile('/demo/demo-statement.pdf', 'demo-statement.pdf', 'application/pdf'));
+  available: () => !analysisRunning,
+  onTermsWait(trigger, waiting) {
+    setDemoFeedback(trigger, 'Review terms…', waiting ? 'Waiting for terms acceptance.' : '', waiting);
+    if (!waiting) trigger.focus();
+  },
+  async startDemo(trigger) {
+    await runExclusive(async () => {
+      activeDemoTrigger = trigger;
+      if (trigger) setDemoFeedback(trigger, 'Loading demo…', 'Loading the fictional demo statement.');
+      try {
+        const ok = await loadDemoFile('/demo/demo-statement.pdf', 'demo-statement.pdf', 'application/pdf');
+        if (trigger) setDemoFeedback(trigger, '', ok ? '' : 'The demo could not be analyzed. Try again.', false);
+      } finally {
+        activeDemoTrigger = undefined;
+      }
+    });
   },
   askTerms: () => askDemoTerms(),
   acceptTerms() {
@@ -161,7 +175,7 @@ document.getElementById('improve-cloud')?.addEventListener('click', () => {
   void improveWithCloud();
 });
 document.getElementById('cloud-send-retry')?.addEventListener('click', () => {
-  void improveWithCloud();
+  void improveWithCloud('retry');
 });
 document.getElementById('cloud-send-dismiss')?.addEventListener('click', () => {
   cloudSend?.dismiss();
@@ -180,6 +194,7 @@ let onboardingFrozen = false;
 let lastAnalysisLines: string[] | null = null;
 let lastAnalysisLabel = '';
 let analysisRunning = false;
+let activeDemoTrigger: HTMLButtonElement | undefined;
 let analysisGeneration = 0;
 
 paintDevChrome();
@@ -339,7 +354,7 @@ function onDismiss(): void {
   focusElement(onboardingStatus);
 }
 
-async function loadDemoFile(url: string, name: string, type: string): Promise<void> {
+async function loadDemoFile(url: string, name: string, type: string): Promise<boolean> {
   markDashboardStale();
   setDemoStatementLink(document, false);
   setStatus(pdfStatus, `Loading ${name}…`, 'info');
@@ -351,28 +366,28 @@ async function loadDemoFile(url: string, name: string, type: string): Promise<vo
     }
     const file = new File([await response.blob()], name, { type });
     const demoPdf = isDemoStatementFile(name) && type === 'application/pdf';
-    await onIncomingFile(file, demoPdf ? 'demo-pdf' : 'other');
+    return await onIncomingFile(file, demoPdf ? 'demo-pdf' : 'other');
   } catch (error) {
     showFailure(pdfStatus, error);
     focusElement(pdfStatus);
+    return false;
   }
 }
 
-async function onIncomingFile(file: File, source: 'upload' | 'demo-pdf' | 'other' = 'upload'): Promise<void> {
+async function onIncomingFile(file: File, source: 'upload' | 'demo-pdf' | 'other' = 'upload'): Promise<boolean> {
   setDemoStatementLink(document, source === 'demo-pdf');
   if (isImageFile(file)) {
-    await onImage(file);
-    return;
+    return onImage(file);
   }
   if (!isPdf(file)) {
     setStatus(pdfStatus, 'Choose a PDF or a scanned image (PNG, JPEG, or WebP).', 'error');
     focusElement(pdfStatus);
-    return;
+    return false;
   }
-  await onPdf(file);
+  return onPdf(file);
 }
 
-async function onImage(file: File): Promise<void> {
+async function onImage(file: File): Promise<boolean> {
   markDashboardStale();
   setStatus(pdfStatus, `Reading scan ${file.name}…`, 'info');
   pdfLines.replaceChildren();
@@ -381,16 +396,18 @@ async function onImage(file: File): Promise<void> {
     const lines = await transcribe(image, file.name);
     renderPages([lines]);
     setStatus(pdfStatus, `${file.name}: scanned image. The picture was the model input.`, 'info');
-    await runAnalysis(lines, file.name);
+    return (await runAnalysis(lines, file.name)).ok;
   } catch (error) {
     showFailure(pdfStatus, error);
     focusElement(pdfStatus);
+    return false;
   }
 }
 
-async function onPdf(file: File): Promise<void> {
+async function onPdf(file: File): Promise<boolean> {
   markDashboardStale();
   setStatus(pdfStatus, `Reading ${file.name}…`, 'info');
+  if (activeDemoTrigger) setDemoFeedback(activeDemoTrigger, 'Reading demo…', 'Reading the demo PDF.');
   pdfLines.replaceChildren();
   try {
     const extracted = await extractPdfLines(file);
@@ -405,10 +422,11 @@ async function onPdf(file: File): Promise<void> {
       ...collected.warnings,
     ].join(' '), 'info');
     renderPages(collected.pages);
-    await runAnalysis(collected.pages.flat(), file.name);
+    return (await runAnalysis(collected.pages.flat(), file.name)).ok;
   } catch (error) {
     showFailure(pdfStatus, error);
     focusElement(pdfStatus);
+    return false;
   }
 }
 
@@ -501,7 +519,7 @@ async function transcribe(image: ScanImage, label: string): Promise<string[]> {
   }
 }
 
-async function runExclusive(task: () => Promise<void>): Promise<void> {
+async function runExclusive(task: () => Promise<unknown>): Promise<void> {
   if (analysisRunning) return;
   analysisRunning = true;
   try {
@@ -511,11 +529,11 @@ async function runExclusive(task: () => Promise<void>): Promise<void> {
   }
 }
 
-async function improveWithCloud(): Promise<void> {
+async function improveWithCloud(trigger: 'improve' | 'retry' = 'improve'): Promise<void> {
   await runExclusive(async () => {
     if (!lastAnalysisLines?.length) return;
     resetCloudWarn();
-    const ticket = cloudSend?.startPending();
+    const ticket = cloudSend?.startPending(trigger);
     const result = await runAnalysis(lastAnalysisLines, lastAnalysisLabel, ticket ?? 0);
     if (ticket === undefined) return;
     if (result.ok) {
@@ -538,8 +556,12 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
   const dashboard = requireElement('dashboard');
   const progress = (message: string) => {
     if (allowCloud) return;
-    const status = window.location.hash === '#results' ? analysisStatus : analysisProgress;
-    setStatus(status, message, 'info');
+    if (activeDemoTrigger) {
+      setDemoFeedback(activeDemoTrigger, 'Analyzing demo…', message);
+    } else {
+      const status = window.location.hash === '#results' ? analysisStatus : analysisProgress;
+      setStatus(status, message, 'info');
+    }
   };
   if (!allowCloud) cloudSend?.reset();
   progress('Parsing statement transactions…');

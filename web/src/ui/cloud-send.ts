@@ -23,7 +23,7 @@ export interface CloudSendElements {
 }
 
 export interface CloudSendSession {
-  startPending(): number;
+  startPending(trigger?: 'improve' | 'retry'): number;
   waiting(ticket: number, stage: string): void;
   processing(ticket: number, stage: string): void;
   succeed(ticket: number): void;
@@ -112,20 +112,25 @@ export function cloudSendElements(root: ParentNode): CloudSendElements | null {
   };
 }
 
-export function applyCloudSendPhase(els: CloudSendElements, phase: CloudSendPhase, detail = ''): void {
+export function applyCloudSendPhase(els: CloudSendElements, phase: CloudSendPhase, detail = '', trigger: 'improve' | 'retry' = 'improve'): void {
   const busy = phase === 'preparing' || phase === 'pending' || phase === 'approval';
   els.button.disabled = busy;
-  els.button.setAttribute('aria-busy', busy ? 'true' : 'false');
+  const improveBusy = busy && trigger === 'improve';
+  const retryBusy = busy && trigger === 'retry';
+  els.button.setAttribute('aria-busy', String(improveBusy));
   els.button.setAttribute('aria-disabled', busy ? 'true' : 'false');
   const title = phase === 'preparing' ? 'Preparing prompts…'
     : phase === 'approval' ? `Waiting for ${detail} approval…`
     : phase === 'pending' && detail ? `Processing ${detail}…` : CLOUD_SEND_PENDING_LABEL;
-  els.label.textContent = busy ? title : CLOUD_SEND_IDLE_LABEL;
-  els.spinner.hidden = phase !== 'pending';
+  els.label.textContent = improveBusy ? title : CLOUD_SEND_IDLE_LABEL;
+  els.spinner.hidden = !improveBusy || phase === 'approval';
+  els.retry.disabled = busy;
+  els.retry.setAttribute('aria-busy', String(retryBusy));
+  els.retry.textContent = retryBusy ? (phase === 'approval' ? 'Waiting for approval…' : 'Retrying…') : 'Retry';
   els.banner.hidden = phase === 'idle';
   els.banner.classList.toggle('is-error', phase === 'error');
   els.banner.classList.toggle('is-success', phase === 'success');
-  els.retry.hidden = phase !== 'error';
+  els.retry.hidden = phase !== 'error' && !retryBusy;
   els.dismiss.hidden = phase !== 'success';
   const code = phase === 'error' ? detail.match(/ \(([a-z0-9/-]+)\)$/i)?.[1] : undefined;
   const technical = code ?? '';
@@ -166,6 +171,7 @@ export function createCloudSendSession(
   const clearTimer = options.clearTimer ?? ((id) => window.clearTimeout(id));
   let phase: CloudSendPhase = 'idle';
   let ticket = 0;
+  let trigger: 'improve' | 'retry' = 'improve';
   let hideTimer: number | null = null;
 
   function clearTimers(): void {
@@ -177,11 +183,12 @@ export function createCloudSendSession(
 
   function show(next: CloudSendPhase, message = ''): void {
     phase = next;
-    applyCloudSendPhase(els, next, message);
+    applyCloudSendPhase(els, next, message, trigger);
   }
 
   return {
-    startPending() {
+    startPending(initiator = 'improve') {
+      trigger = initiator;
       clearTimers();
       ticket += 1;
       show('preparing');
