@@ -1,8 +1,8 @@
+import { beforeDeadline, LOCAL_ANALYSIS_MS, MODEL_CALL_MS, PDF_DEADLINE_MS, StatementDeadlineError, modelAttemptPending, runModelAttempt } from './statement-deadline';
 import {
   analyzeTransactions,
   prepareCategorization,
   type AnalyzedTransaction,
-  type MerchantModel,
 } from './analyze/categorize';
 import type { TextModel } from './analyze/gated-model';
 import { createApprovedModel } from './analyze/approved-model';
@@ -38,9 +38,9 @@ import {
 import { flagsFromStrings, LOCAL_FLAG_DEFAULTS, type FeatureFlags } from './flags/flags';
 import { readRemoteFlagValues } from './flags/load-flags';
 import { runHybridDemo } from './hybrid-demo';
-import { createInsights, type InsightsModel } from './insights/create-insights';
+import { createInsights } from './insights/create-insights';
 import type { Anomaly } from './insights/anomalies';
-import { isBrowserOnline, withTimeout } from './offline';
+import { isBrowserOnline } from './offline';
 import { registerAppShell } from './pwa';
 import { extractPdfLines } from './pdf/extract-text';
 import { renderPdfPageImage } from './pdf/render-page';
@@ -91,6 +91,10 @@ const dropZone = requireElement('drop-zone');
 const pdfInput = requireInput('pdf-file');
 const pdfStatus = requireElement('pdf-status');
 const analysisProgress = requireElement('analysis-progress');
+const uploadProgress = requireElement('upload-progress');
+const uploadStage = requireElement('upload-stage');
+const uploadSpinner = requireElement('upload-spinner');
+const cancelUpload = requireButton('cancel-upload');
 const pdfLines = requireElement('pdf-lines');
 const loadSampleButton = requireButton('load-sample');
 requireButton('load-demo');
@@ -106,6 +110,8 @@ const demoResult = requireElement('demo-result');
 const compliance = mountCompliance({
   useCloud: () => currentAccess().useCloud,
   onCleared() {
+    manualUpload?.abort();
+    uploadProgress.hidden = true;
     analysisGeneration += 1;
     lastAnalysisLines = null;
     cloudSend?.reset();
@@ -194,6 +200,7 @@ let onboardingFrozen = false;
 let lastAnalysisLines: string[] | null = null;
 let lastAnalysisLabel = '';
 let analysisRunning = false;
+let manualUpload: AbortController | undefined;
 let activeDemoTrigger: HTMLButtonElement | undefined;
 let analysisGeneration = 0;
 
@@ -215,10 +222,11 @@ dismissButton.addEventListener('click', () => {
 
 pdfInput.addEventListener('change', () => {
   const file = pdfInput.files?.[0];
-  if (file) {
-    void runExclusive(() => onIncomingFile(file));
-  }
+  pdfInput.value = '';
+  if (file) void startManualUpload(file);
 });
+
+cancelUpload.addEventListener('click', () => manualUpload?.abort());
 
 dropZone.addEventListener('dragover', (event) => {
   event.preventDefault();
@@ -234,7 +242,7 @@ dropZone.addEventListener('drop', (event) => {
   dropZone.classList.remove('is-dragging');
   const file = event.dataTransfer?.files[0];
   if (file) {
-    void runExclusive(() => onIncomingFile(file));
+    void startManualUpload(file);
   }
 });
 
@@ -374,47 +382,118 @@ async function loadDemoFile(url: string, name: string, type: string): Promise<bo
   }
 }
 
-async function onIncomingFile(file: File, source: 'upload' | 'demo-pdf' | 'other' = 'upload'): Promise<boolean> {
-  setDemoStatementLink(document, source === 'demo-pdf');
+async function startManualUpload(file: File): Promise<void> {
+  await runExclusive(async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const generation = analysisGeneration;
+    manualUpload = controller;
+    uploadProgress.hidden = false;
+    uploadSpinner.hidden = false;
+    cancelUpload.hidden = false;
+    pdfInput.disabled = true;
+    uploadStage.textContent = 'Opening statement…';
+    uploadProgress.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+    cancelUpload.focus({ preventScroll: true });
+    try {
+      if (file.size > 30 * 1024 * 1024) {
+        throw new UserFacingError('This file is too large. Try a statement smaller than 30 MB.');
+      }
+      signal.throwIfAborted();
+      if (await onIncomingFile(file, 'upload', signal)) {
+        setDemoStatementLink(document, false);
+        uploadProgress.hidden = true;
+      }
+    } catch (error) {
+      if (generation === analysisGeneration && !signal.aborted) {
+        uploadStage.textContent = error instanceof UserFacingError ? error.message : 'Could not read this statement.';
+      }
+    } finally {
+      if (generation === analysisGeneration && signal.aborted) {
+        uploadStage.textContent = 'Statement processing canceled.';
+      }
+      if (pdfStatus.classList.contains('is-reading')) setStatus(pdfStatus, '', 'info');
+      manualUpload = undefined;
+      pdfInput.disabled = false;
+      uploadSpinner.hidden = true;
+      cancelUpload.hidden = true;
+      if (uploadProgress.hidden === false && generation === analysisGeneration) pdfInput.focus({ preventScroll: true });
+    }
+  });
+}
+
+async function onIncomingFile(file: File, source: 'upload' | 'demo-pdf' | 'other' = 'upload', signal?: AbortSignal): Promise<boolean> {
+  if (!signal) setDemoStatementLink(document, source === 'demo-pdf');
   if (isImageFile(file)) {
-    return onImage(file);
+    return onImage(file, signal);
   }
   if (!isPdf(file)) {
-    setStatus(pdfStatus, 'Choose a PDF or a scanned image (PNG, JPEG, or WebP).', 'error');
-    focusElement(pdfStatus);
+    const message = 'Choose a PDF or a scanned image (PNG, JPEG, or WebP).';
+    if (signal) uploadStage.textContent = message;
+    else setStatus(pdfStatus, message, 'error');
     return false;
   }
-  return onPdf(file);
+  return onPdf(file, signal);
 }
 
-async function onImage(file: File): Promise<boolean> {
-  markDashboardStale();
-  setStatus(pdfStatus, `Reading scan ${file.name}…`, 'info');
-  pdfLines.replaceChildren();
+async function onImage(file: File, signal?: AbortSignal): Promise<boolean> {
+  if (!signal) {
+    markDashboardStale();
+    setStatus(pdfStatus, `Reading scan ${file.name}…`, 'info');
+    pdfLines.replaceChildren();
+  }
   try {
-    const image = await imageFileToScan(file);
-    const lines = await transcribe(image, file.name);
+    if (signal) uploadStage.textContent = 'Reading scanned image…';
+    const lines = await beforeDeadline(signal, PDF_DEADLINE_MS, async (active) => {
+      const image = await imageFileToScan(file);
+      active.throwIfAborted();
+      return transcribe(image, file.name, active);
+    }, 'Reading this image took too long. Try a text PDF.');
+    if (!(await runAnalysis(lines, file.name, undefined, signal)).ok) return false;
     renderPages([lines]);
     setStatus(pdfStatus, `${file.name}: scanned image. The picture was the model input.`, 'info');
-    return (await runAnalysis(lines, file.name)).ok;
+    return true;
   } catch (error) {
-    showFailure(pdfStatus, error);
-    focusElement(pdfStatus);
+    if (signal) {
+      if (!signal.aborted) uploadStage.textContent = error instanceof UserFacingError || error instanceof StatementDeadlineError
+        ? error.message : 'Could not read this image. Try a text PDF.';
+    } else {
+      showFailure(pdfStatus, error);
+      focusElement(pdfStatus);
+    }
     return false;
   }
 }
 
-async function onPdf(file: File): Promise<boolean> {
-  markDashboardStale();
-  setStatus(pdfStatus, `Reading ${file.name}…`, 'info');
+async function onPdf(file: File, signal?: AbortSignal): Promise<boolean> {
+  if (!signal) {
+    markDashboardStale();
+    setStatus(pdfStatus, `Reading ${file.name}…`, 'info');
+    pdfLines.replaceChildren();
+  }
   if (activeDemoTrigger) setDemoFeedback(activeDemoTrigger, 'Reading demo…', 'Reading the demo PDF.');
-  pdfLines.replaceChildren();
   try {
-    const extracted = await extractPdfLines(file);
-    const collected = await collectStatementLines(extracted, async (pageNumber) => {
-      const image = await renderPdfPageImage(file, pageNumber);
-      return transcribe(image, `${file.name} page ${pageNumber}`);
-    });
+    if (signal) uploadStage.textContent = 'Reading PDF pages…';
+    const { extracted, collected } = await beforeDeadline(signal, PDF_DEADLINE_MS, async (active) => {
+      const extracted = await extractPdfLines(file, active, (page, total) => {
+        if (signal && !active.aborted) uploadStage.textContent = `Reading PDF page ${page} of ${total}…`;
+      });
+      active.throwIfAborted();
+      const collected = await collectStatementLines(extracted, async (pageNumber) => {
+        active.throwIfAborted();
+        if (signal) uploadStage.textContent = `Reading scanned page ${pageNumber}…`;
+        const image = await renderPdfPageImage(file, pageNumber, active);
+        active.throwIfAborted();
+        return transcribe(image, `${file.name} page ${pageNumber}`, active);
+      });
+      active.throwIfAborted();
+      return { extracted, collected };
+    }, 'Reading this PDF took too long. Try a smaller text PDF.');
+    signal?.throwIfAborted();
+    if (signal && collected.warnings.length > 0) {
+      throw new UserFacingError('Some PDF pages could not be read. No totals were calculated. Try a text PDF.');
+    }
+    if (!(await runAnalysis(collected.pages.flat(), file.name, undefined, signal)).ok) return false;
     const scanned = extracted.filter((lines) => pageNeedsScan(lines)).length;
     setStatus(pdfStatus, [
       `${file.name}: ${extracted.length} page${extracted.length === 1 ? '' : 's'}.`,
@@ -422,17 +501,28 @@ async function onPdf(file: File): Promise<boolean> {
       ...collected.warnings,
     ].join(' '), 'info');
     renderPages(collected.pages);
-    return (await runAnalysis(collected.pages.flat(), file.name)).ok;
+    return true;
   } catch (error) {
-    showFailure(pdfStatus, error);
-    focusElement(pdfStatus);
+    if (signal) {
+      if (!signal.aborted) {
+        const message = error instanceof StatementDeadlineError || (error instanceof Error && error.message.startsWith('This PDF has too many pages'))
+          ? error.message : 'Could not read this PDF. Try a text PDF with readable transaction rows.';
+        uploadStage.textContent = error instanceof UserFacingError ? error.message : message;
+      }
+    } else {
+      showFailure(pdfStatus, error);
+      focusElement(pdfStatus);
+    }
     return false;
   }
 }
 
-async function transcribe(image: ScanImage, label: string): Promise<string[]> {
-  markReadingScan(pdfStatus, label);
+async function transcribe(image: ScanImage, label: string, signal?: AbortSignal): Promise<string[]> {
+  const generation = analysisGeneration;
+  signal?.throwIfAborted();
+  if (!manualUpload) markReadingScan(pdfStatus, label);
   await afterNextPaint();
+  signal?.throwIfAborted();
   const online = isBrowserOnline();
   const access = currentAccess();
   const gate = compliance.cloudDecision(online);
@@ -466,20 +556,34 @@ async function transcribe(image: ScanImage, label: string): Promise<string[]> {
   let source: ReturnType<typeof formatInferenceSource> = 'UNKNOWN';
   try {
     const outcome = await runScanWithConsent({
-      onDevice: () => firebaseOnDeviceScanModel().generateContent({ prompt, image }),
+      onDevice: () => beforeDeadline(signal, MODEL_CALL_MS, (active) =>
+        runModelAttempt(() => firebaseOnDeviceScanModel().generateContent({ prompt, image }, active))),
       openHybrid: async () => {
         delivery = 'failed-before-send';
         const model = await firebaseHybridScanModel();
-        delivery = 'unknown';
-        return model.generateContent({ prompt, image });
+        signal?.throwIfAborted();
+        if (!compliance.cloudDecision(isBrowserOnline()).enabled || readConsent(localStorage).preference === 'never') {
+          throw new CloudNotSentError(blockedMessage);
+        }
+        return runModelAttempt(() => {
+          delivery = 'unknown';
+          return model.generateContent({ prompt, image }, signal);
+        });
       },
       regionAllowed: gate.regionAllowed,
       cloudFallbackEnabled: gate.cloudFallbackEnabled,
       blockedMessage,
-      requestConsent: () => compliance.requestImageConsent(preview),
+      requestConsent: () => {
+        signal?.throwIfAborted();
+        if (modelAttemptPending()) {
+          throw new CloudNotSentError('A previous model request is still running. Try a text PDF.');
+        }
+        return compliance.requestImageConsent(preview, signal);
+      },
     });
     source = formatInferenceSource(outcome.inferenceSource);
     delivery = outcome.sentToCloud ? 'sent' : source === 'ON_DEVICE' ? 'local' : 'unknown';
+    signal?.throwIfAborted();
     const lines = parseScanLinesResponse(outcome.text);
     record({
       purpose: 'scan',
@@ -495,6 +599,10 @@ async function transcribe(image: ScanImage, label: string): Promise<string[]> {
     });
     return lines;
   } catch (error) {
+    if (signal?.aborted && (generation !== analysisGeneration || delivery !== 'unknown')) {
+      URL.revokeObjectURL(preview);
+      signal.throwIfAborted();
+    }
     let message = 'The scan could not be read. Try a text PDF, or try again later.';
     if (error instanceof CloudNotSentError) {
       delivery = error.message === IMAGE_NOT_SENT_MESSAGE ? 'declined'
@@ -549,36 +657,76 @@ function bindCloudSend(): CloudSendSession | null {
   return els ? createCloudSendSession(els) : null;
 }
 
-async function runAnalysis(lines: readonly string[], label: string, ticket?: number): Promise<{ ok: boolean; message: string | null }> {
+async function runAnalysis(lines: readonly string[], label: string, ticket?: number, signal?: AbortSignal): Promise<{ ok: boolean; message: string | null }> {
   const allowCloud = ticket !== undefined;
   const generation = analysisGeneration;
   const analysisStatus = requireElement('analysis-status');
   const dashboard = requireElement('dashboard');
   const progress = (message: string) => {
     if (allowCloud) return;
-    if (activeDemoTrigger) {
+    if (signal) {
+      if (!signal.aborted) uploadStage.textContent = message;
+    } else if (activeDemoTrigger) {
       setDemoFeedback(activeDemoTrigger, 'Analyzing demo…', message);
     } else {
       const status = window.location.hash === '#results' ? analysisStatus : analysisProgress;
       setStatus(status, message, 'info');
     }
   };
-  if (!allowCloud) cloudSend?.reset();
+  if (!allowCloud && !signal) cloudSend?.reset();
   progress('Parsing statement transactions…');
   dashboard.setAttribute('aria-busy', 'true');
   try {
     if (allowCloud && devCloudFailureRequested()) {
       throw new Error('Cloud AI did not respond.');
     }
-    if (!allowCloud) await afterNextPaint();
+    if (!allowCloud && !signal) await afterNextPaint();
+    signal?.throwIfAborted();
+    if (signal && (lines.length > 15_000 || lines.some((line) => line.length > 4_000))) {
+      throw new UserFacingError('This statement layout is too large to analyze safely. Try a smaller text PDF.');
+    }
     const parsed = parseStatementLines(lines);
+    if (signal && parsed.length === 0) {
+      throw new UserFacingError('Unsupported statement format. No readable transaction rows were found, so no totals were calculated.');
+    }
+    const localDeadline = performance.now() + LOCAL_ANALYSIS_MS;
+    let localFailed = false;
     const online = isBrowserOnline();
     const access = currentAccess();
     showBanner(access.banner);
-    if (!allowCloud && access.useOnDevice && parsed.length > 0) progress('Checking on-device AI availability…');
-    const localReady = !allowCloud && access.useOnDevice && parsed.length > 0
-      && await probeDeviceAvailability(browserAvailabilitySources()) === 'available';
     const prepared = prepareCategorization(parsed, lines);
+    const canTryLocal = !allowCloud && access.useOnDevice && parsed.length > 0;
+    // The SDK requests English text capability. Availability does not certify Hebrew input.
+    let localSkip = canTryLocal && parsed.some(({ merchant }) => /\p{Script=Hebrew}/u.test(merchant))
+      ? 'The on-device model is configured for English. Local rules were used for Hebrew merchant text.'
+      : '';
+    if (canTryLocal && !localSkip && prepared.batches.some(({ prompt }) => !fitsLocalPrompt(prompt))) {
+      localSkip = 'The categorization input exceeded the on-device prompt budget. Local rules were used.';
+    }
+    if (canTryLocal && !localSkip && modelAttemptPending()) {
+      localSkip = 'A previous model request is still running. Local rules were used.';
+    }
+    if (canTryLocal && !localSkip) progress('Checking on-device AI availability…');
+    const localReady = canTryLocal && !localSkip
+      && await beforeDeadline(signal, 2_000, () => probeDeviceAvailability(browserAvailabilitySources()))
+        .then((availability) => availability === 'available', () => { localFailed = true; return false; });
+    signal?.throwIfAborted();
+    const localModel = (model: TextModel): TextModel => ({
+      async generateContent(prompt) {
+        try {
+          const remaining = Math.min(MODEL_CALL_MS, localDeadline - performance.now());
+          if (!fitsLocalPrompt(prompt)) {
+            localSkip = 'An input exceeded the on-device prompt budget. Local results are shown.';
+            throw new Error('Local model unavailable.');
+          }
+          if (localFailed || remaining <= 0) throw new Error('Local model unavailable.');
+          return await beforeDeadline(signal, remaining, () => runModelAttempt(() => onlyOnDevice(model).generateContent(prompt)));
+        } catch {
+          localFailed = true;
+          throw new Error('Local model unavailable.');
+        }
+      },
+    });
     const approval = (purpose: 'categorization' | 'insights') => {
       const stage = purpose === 'categorization' ? 'categorization' : 'spending insights';
       return {
@@ -591,6 +739,7 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
         },
         blockReason(approved: boolean) {
           if (generation !== analysisGeneration) return 'The statement was cleared.';
+          if (modelAttemptPending()) return 'A previous model request is still running. Try again later.';
 
           const gate = compliance.cloudDecision(isBrowserOnline());
           if (!gate.enabled) return gate.message;
@@ -607,16 +756,22 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
       ? createApprovedModel({
         ...approval('categorization'),
         batch: prepared.batches.map((batch) => batch.prompt),
-        openHybrid: firebaseHybridMerchantModel,
+        openHybrid: () => trackedHybrid(firebaseHybridMerchantModel()),
       })
-      : localReady ? guardModel(onlyOnDevice(firebaseOnDeviceMerchantModel()), online) : null;
+      : localReady ? localModel(firebaseOnDeviceMerchantModel()) : null;
     progress(localReady ? 'Categorizing transactions with on-device AI…' : 'Categorizing transactions with local rules…');
-    const analysis = await analyzeTransactions(parsed, { lines, model, prepared });
+    let analysis = await analyzeTransactions(parsed, { lines, model, prepared });
+    signal?.throwIfAborted();
     const categorizationFailed = analysis.calls.some((call) => call.outcome !== 'ok' || call.delivery === 'unknown');
+    if (!allowCloud && categorizationFailed) {
+      localFailed = true;
+      progress('Finishing categorization with local rules…');
+      analysis = await analyzeTransactions(parsed, { lines, prepared });
+    }
     const insightsModel = allowCloud && parsed.length > 0 && !categorizationFailed
-      ? createApprovedModel({ ...approval('insights'), openHybrid: firebaseHybridInsightsModel })
-      : localReady ? guardInsights(onlyOnDevice(firebaseOnDeviceInsightsModel()), online) : null;
-    progress(localReady ? 'Generating insights with on-device AI…' : 'Preparing local spending insights…');
+      ? createApprovedModel({ ...approval('insights'), openHybrid: () => trackedHybrid(firebaseHybridInsightsModel()) })
+      : localReady && !localFailed ? localModel(firebaseOnDeviceInsightsModel()) : null;
+    progress(insightsModel ? 'Generating insights with on-device AI…' : 'Preparing local spending insights…');
     const insights = await createInsights({
       lines,
       aggregates: analysis.aggregates,
@@ -626,6 +781,7 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
       model: insightsModel,
       online,
     });
+    signal?.throwIfAborted();
     if (generation !== analysisGeneration) return { ok: false, message: 'The statement was cleared.' };
     recordAnalysis(analysis, insights, allowCloud);
     const outcomes = analysis.calls.map((call) => call.outcome === 'ok' && call.delivery === 'unknown'
@@ -651,6 +807,7 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
     } else {
       lastAnalysisLines = [...lines];
       lastAnalysisLabel = label;
+      if (signal) cloudSend?.reset();
     }
     currentTransactions = analysis.transactions;
     currentAnomalies = analysis.anomalies;
@@ -667,7 +824,11 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
     });
     const cloudDetail = technicalDetails(analysis, insights);
     showDashboard({
-      status: copy.status,
+      status: [
+        copy.status,
+        localSkip || (!allowCloud && (localFailed || insights.outcome === 'failed')
+          ? 'On-device AI could not finish. Local results are shown.' : ''),
+      ].filter(Boolean).join(' '),
       cloudAsk,
       cloudDetail,
       transactions: analysis.transactions,
@@ -681,12 +842,16 @@ async function runAnalysis(lines: readonly string[], label: string, ticket?: num
         note: insights.note,
       },
       sortContext: sortContext(online, cloudAsk === 'declined'),
-      foreignNote: lines.some((line) => /\bEUR\b/.test(line)) ? 'Includes 1 foreign charge (EUR).' : null,
+      foreignNote: null,
     });
     showResultsView();
     return { ok: true, message: null };
   } catch (error) {
     if (allowCloud) return { ok: false, message: CLOUD_SEND_ERROR_MESSAGE };
+    if (signal) {
+      if (!signal.aborted) uploadStage.textContent = error instanceof UserFacingError ? error.message : 'Could not analyze this statement.';
+      return { ok: false, message: null };
+    }
     const shown = presentError(error);
     const status = window.location.hash === '#results' ? analysisStatus : pdfStatus;
     setStatus(status, shown.message, 'error', shown.detail);
@@ -766,6 +931,16 @@ function record(input: Omit<CloudLogEntry, 'id' | 'at'>): void {
   renderCloudLog(cloudLog.list());
 }
 
+/** Conservative application budget. The SDK does not expose a token count for local calls. */
+function fitsLocalPrompt(prompt: string): boolean {
+  return new TextEncoder().encode(prompt).byteLength <= 6_000;
+}
+
+async function trackedHybrid(opening: ReturnType<typeof firebaseHybridMerchantModel>): ReturnType<typeof firebaseHybridMerchantModel> {
+  const model = await opening;
+  return { generateContent: (prompt, signal) => runModelAttempt(() => model.generateContent(prompt, signal)) };
+}
+
 function onlyOnDevice(model: TextModel): TextModel {
   return {
     async generateContent(prompt: string) {
@@ -778,31 +953,13 @@ function onlyOnDevice(model: TextModel): TextModel {
   };
 }
 
-function guardModel(model: MerchantModel, online: boolean): MerchantModel {
-  return {
-    async generateContent(prompt: string) {
-      const pending = model.generateContent(prompt);
-      return online ? pending : withTimeout(pending, 8000);
-    },
-  };
-}
-
-function guardInsights(model: InsightsModel, online: boolean): InsightsModel {
-  return {
-    async generateContent(prompt: string) {
-      const pending = model.generateContent(prompt);
-      return online ? pending : withTimeout(pending, 8000);
-    },
-  };
-}
-
 async function onDemo(): Promise<void> {
   demoButton.disabled = true;
   demoStatus.textContent = 'Running hybrid demo…';
   inferenceRow.hidden = true;
   demoResult.textContent = '';
   try {
-    const result = await runHybridDemo();
+    const result = await beforeDeadline(undefined, MODEL_CALL_MS, () => runModelAttempt(runHybridDemo));
     demoStatus.textContent = 'Hybrid demo finished.';
     inferenceTag.textContent = result.tag;
     inferenceTag.dataset.source = result.tag;

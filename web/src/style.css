@@ -2120,3 +2120,24 @@ button {
   }
 }
 
+
+.upload-progress:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+  padding: 0.8rem 1rem;
+  border: 2px solid currentColor;
+  border-radius: 0.75rem;
+}
+
+.upload-progress p {
+  flex: 1 1 12rem;
+  margin: 0;
+  font-weight: 700;
+}
+
+.upload-progress button {
+  min-height: 44px;
+}

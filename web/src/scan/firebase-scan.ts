@@ -3,7 +3,7 @@ import { getCardLensModels, getHybridModels } from '../firebase';
 import type { ScanImage } from './image';
 
 export interface ScanModel {
-  generateContent(input: { prompt: string; image: ScanImage }): Promise<{ text: string; inferenceSource?: string }>;
+  generateContent(input: { prompt: string; image: ScanImage }, signal?: AbortSignal): Promise<{ text: string; inferenceSource?: string }>;
 }
 
 export function scanParts(prompt: string, image: ScanImage): Part[] {
@@ -16,9 +16,9 @@ export function scanParts(prompt: string, image: ScanImage): Part[] {
 /** On-device vision. Does not fall back to the cloud. */
 export function firebaseOnDeviceScanModel(): ScanModel {
   return {
-    async generateContent(input) {
+    async generateContent(input, signal) {
       const { scan } = getCardLensModels();
-      const result = await scan.generateContent(scanParts(input.prompt, input.image));
+      const result = await scan.generateContent(scanParts(input.prompt, input.image), { signal });
       return {
         text: result.response.text(),
         inferenceSource: result.response.inferenceSource,
@@ -31,8 +31,8 @@ export function firebaseOnDeviceScanModel(): ScanModel {
 export async function firebaseHybridScanModel(): Promise<ScanModel> {
   const { scan } = await getHybridModels();
   return {
-    async generateContent(input) {
-      const result = await scan.generateContent(scanParts(input.prompt, input.image));
+    async generateContent(input, signal) {
+      const result = await scan.generateContent(scanParts(input.prompt, input.image), { signal });
       return {
         text: result.response.text(),
         inferenceSource: result.response.inferenceSource,
