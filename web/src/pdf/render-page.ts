@@ -5,9 +5,14 @@ import { bytesToBase64, type ScanImage } from '../scan/image';
 GlobalWorkerOptions.workerSrc = workerUrl;
 
 /** Render one PDF page to a PNG. Used only when that page has no text layer. */
-export async function renderPdfPageImage(file: File, pageNumber: number): Promise<ScanImage> {
+export async function renderPdfPageImage(file: File, pageNumber: number, signal?: AbortSignal): Promise<ScanImage> {
   const data = new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
   const task = getDocument({ data });
+  let destruction: Promise<void> | undefined;
+  const destroy = () => { destruction ??= task.destroy(); return destruction; };
+  const stop = () => { void destroy().catch(() => {}); };
+  signal?.addEventListener('abort', stop, { once: true });
   try {
     const pdf = await task.promise;
     if (pageNumber < 1 || pageNumber > pdf.numPages) {
@@ -34,7 +39,8 @@ export async function renderPdfPageImage(file: File, pageNumber: number): Promis
       label: `Page ${pageNumber}`,
     };
   } finally {
-    await task.destroy();
+    signal?.removeEventListener('abort', stop);
+    await destroy();
   }
 }
 

@@ -137,7 +137,7 @@ export function subscriptionIndexes(subscriptions: readonly Subscription[]): Set
   return indexes;
 }
 
-export function monthlyCostByCurrency(subscriptions: readonly Subscription[]): { currency: string; total: number }[] {
+export function monthlyCostByCurrency(subscriptions: readonly Pick<Subscription, 'monthlyCost' | 'currency'>[]): { currency: string; total: number }[] {
   const totals = new Map<string, number>();
   for (const subscription of subscriptions) {
     const cents = Math.round(subscription.monthlyCost * 100);

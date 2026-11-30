@@ -4,7 +4,7 @@ import { CATEGORIES } from '../analyze/categories';
 import { CLOUD_FAILED_ALERT } from '../compliance/cloud-outcome';
 import { AI_DISCLAIMER_EN } from '../compliance/copy';
 import type { Anomaly } from '../insights/anomalies';
-import { subscriptionsForDisplay, type Subscription } from '../insights/subscriptions';
+import { monthlyCostByCurrency, subscriptionsForDisplay, type Subscription } from '../insights/subscriptions';
 import type { InferenceSourceTag } from '../inference-source';
 import { createSourceButton, setSortContext } from './source-badge';
 import type { SortContext } from './source-explain';
@@ -20,6 +20,7 @@ import {
   formatMoney,
   formatMonth,
   formatStatementDate,
+  headlineTotals,
 } from './format';
 
 export interface DashboardView {
@@ -360,8 +361,7 @@ function renderSubscriptions(view: DashboardView): void {
     total.textContent = 'No subscriptions spotted';
     return;
   }
-  const subTotal = rows.reduce((sum, row) => sum + row.monthlyCost, 0);
-  total.textContent = `${rows.length} subscriptions, ${formatMoney(subTotal, rows[0]?.currency ?? 'USD')}/mo`;
+  total.textContent = subscriptionSummary(rows);
   for (const subscription of rows) {
     const item = document.createElement('li');
     item.className = 'pair';
@@ -373,6 +373,12 @@ function renderSubscriptions(view: DashboardView): void {
     item.append(name, value);
     list.append(item);
   }
+}
+
+function subscriptionSummary(rows: readonly Pick<Subscription, 'monthlyCost' | 'currency'>[]): string {
+  if (rows.length === 0) return 'No subscriptions spotted';
+  const totals = monthlyCostByCurrency(rows).map((row) => formatMoney(row.total, row.currency)).join(' · ');
+  return `${rows.length} subscriptions, ${totals}/mo`;
 }
 
 function statementSubscriptions(view: DashboardView): { merchant: string; monthlyCost: number; currency: string }[] {
@@ -483,24 +489,19 @@ function summarySource(view: DashboardView): InferenceSourceTag | 'LOCAL' {
 }
 
 function fillSpendCard(view: DashboardView): void {
-  const usd = view.aggregates.currencyTotals.find((entry) => entry.currency === 'USD')
-    ?? view.aggregates.currencyTotals[0];
-  text('metric-total', usd ? formatMoney(usd.total, usd.currency) : '');
-  const month = view.aggregates.monthTotals.at(-1)?.month;
+  const { currencyTotals, monthTotals } = view.aggregates;
+  text('metric-total', currencyTotals.length ? headlineTotals(view.aggregates) : '');
+  const months = new Set(monthTotals.map((row) => row.month));
+  const month = months.size === 1 ? monthTotals[0]?.month : undefined;
   const monthName = month
     ? new Intl.DateTimeFormat('en', { month: 'long', timeZone: 'UTC' }).format(
       new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1)),
     )
     : '';
   text('summary-month', monthName ? ` in ${monthName}` : '');
-  const top = [...view.aggregates.categoryTotals].sort((left, right) => right.total - left.total)[0];
+  const top = currencyTotals.length === 1 ? view.aggregates.categoryTotals[0] : undefined;
   text('summary-top', top ? `Top category: ${formatCategory(top.category)}` : '');
-  const subs = statementSubscriptions(view);
-  const subTotal = subs.reduce((sum, row) => sum + row.monthlyCost, 0);
-  const currency = subs[0]?.currency ?? usd?.currency ?? 'USD';
-  text('summary-subs', subs.length > 0
-    ? `${subs.length} subscriptions, ${formatMoney(subTotal, currency)}/mo`
-    : 'No subscriptions spotted');
+  text('summary-subs', subscriptionSummary(statementSubscriptions(view)));
   const foreign = document.getElementById('summary-foreign');
   if (foreign) {
     foreign.hidden = !view.foreignNote;
@@ -515,7 +516,8 @@ function renderStack(view: DashboardView): void {
     return;
   }
   stack.replaceChildren();
-  const rows = view.aggregates.categoryTotals.filter((row) => row.total > 0);
+  const rows = view.aggregates.currencyTotals.length === 1
+    ? view.aggregates.categoryTotals.filter((row) => row.total > 0) : [];
   const sum = rows.reduce((total, row) => total + row.total, 0);
   for (const row of rows) {
     const part = document.createElement('span');

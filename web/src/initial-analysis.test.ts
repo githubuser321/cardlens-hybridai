@@ -101,7 +101,7 @@ it.each([
   expect(badge).toContain(usesModel && !fails ? 'AI on your phone' : 'Basic sorting (no AI)');
   expect(document.body.textContent?.includes('Test model summary')).toBe(usesModel && !fails);
   if (usesModel) {
-    expect(prompt).toHaveBeenCalledTimes(3);
+    expect(prompt).toHaveBeenCalledTimes(fails ? 1 : 3);
   } else {
     expect(create).not.toHaveBeenCalled();
   }
@@ -242,4 +242,117 @@ it('keeps the demo stage beside the initiating button through on-device analysis
   expect(stages).toContain('Generating insights with on-device AI…');
   expect(button.disabled).toBe(false);
   expect(stage?.textContent).toBe('');
+});
+
+function selectFictionalPdf(): void {
+  const input = document.querySelector<HTMLInputElement>('#pdf-file')!;
+  Object.defineProperty(input, 'files', {
+    configurable: true,
+    value: [new File(['Fictional test document'], 'fictional.pdf', { type: 'application/pdf' })],
+  });
+  input.dispatchEvent(new Event('change'));
+}
+
+it('finishes a three-page upload with correct local totals when the second inference batch stalls', async () => {
+  mountApp();
+  sessionStorage.setItem(SESSION_CONSENT_KEY, JSON.stringify({ text: 'granted' }));
+  const pages = Array.from({ length: 3 }, (_, page) =>
+    Array.from({ length: 10 }, (_, row) => `${page * 10 + row + 1}/11/26 Fictional Grocery ILS 10.20`));
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  vi.mocked(extractPdfLines).mockResolvedValue(pages);
+  const request = vi.fn().mockRejectedValue(new Error('Unexpected network request'));
+  vi.stubGlobal('fetch', request);
+  const prompt = vi.fn()
+    .mockResolvedValueOnce(JSON.stringify({
+      categorizations: Array.from({ length: 20 }, () => ({ merchant: 'Fictional Grocery', category: 'other' })),
+    }))
+    .mockImplementation(() => new Promise(() => {}));
+  vi.stubGlobal('LanguageModel', {
+    availability: vi.fn().mockResolvedValue('available'),
+    create: vi.fn().mockResolvedValue({ prompt, destroy: vi.fn() }),
+  });
+  await import('./main');
+  const uploadStage = document.getElementById('upload-stage');
+  const input = document.querySelector<HTMLInputElement>('#pdf-file')!;
+  document.getElementById('drop-zone')!.scrollIntoView = vi.fn();
+  document.getElementById('hero-upload')?.click();
+  vi.useFakeTimers();
+  selectFictionalPdf();
+  expect(document.getElementById('upload-progress')?.hidden).toBe(false);
+  expect(document.getElementById('upload-spinner')?.hidden).toBe(false);
+  expect(uploadStage?.textContent).toMatch(/Reading PDF/);
+  expect(input.disabled).toBe(true);
+  selectFictionalPdf();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(uploadStage?.textContent).toContain('Categorizing');
+  expect(prompt).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(window.location.hash).toBe('#results');
+  expect(document.getElementById('metric-total')?.textContent).toMatch(/306\.00/);
+  expect(document.getElementById('metric-count')?.textContent).toBe('30');
+  expect(document.getElementById('analysis-status')?.textContent).toContain('Local results are shown');
+  expect(document.getElementById('result-chip-row')?.textContent).toContain('Basic sorting');
+  expect(prompt).toHaveBeenCalledTimes(2);
+  expect(extractPdfLines).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(input.disabled).toBe(false);
+});
+
+it('cancels a stuck PDF reader, ignores its late result, and refuses a PDF with no transactions', async () => {
+  mountApp();
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  let finish!: (pages: string[][]) => void;
+  vi.mocked(extractPdfLines).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  await import('./main');
+  selectFictionalPdf();
+  document.getElementById('cancel-upload')?.click();
+  await vi.waitFor(() => expect(document.getElementById('upload-stage')?.textContent).toContain('canceled'));
+  expect(vi.mocked(extractPdfLines).mock.calls[0]?.[1]?.aborted).toBe(true);
+  finish([['01/11/26 Fictional Grocery ILS 10.20']]);
+  await Promise.resolve();
+  expect(document.getElementById('dashboard')?.hidden).toBe(true);
+
+  vi.mocked(extractPdfLines).mockResolvedValue([['Fictional document without transaction rows']]);
+  selectFictionalPdf();
+  await vi.waitFor(() => expect(document.getElementById('upload-stage')?.textContent).toContain('Unsupported statement format'));
+  expect(document.getElementById('dashboard')?.hidden).toBe(true);
+});
+
+it('bounds the whole local inference stage across successive batches', async () => {
+  mountApp();
+  const rows = Array.from({ length: 100 }, (_, index) =>
+    `${(index % 28) + 1}/11/26 Fictional Grocery ILS 1.00`);
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  vi.mocked(extractPdfLines).mockResolvedValue([rows]);
+  const prompt = vi.fn(() => new Promise<string>((resolve) => {
+    setTimeout(() => resolve(JSON.stringify({
+      categorizations: Array.from({ length: 20 }, () => ({ merchant: 'Fictional Grocery', category: 'other' })),
+    })), 7_000);
+  }));
+  vi.stubGlobal('LanguageModel', {
+    availability: vi.fn().mockResolvedValue('available'),
+    create: vi.fn().mockResolvedValue({ prompt, destroy: vi.fn() }),
+  });
+  await import('./main');
+  vi.useFakeTimers();
+  selectFictionalPdf();
+  await vi.advanceTimersByTimeAsync(24_100);
+  expect(window.location.hash).toBe('#results');
+  expect(prompt).toHaveBeenCalledTimes(4);
+  expect(document.getElementById('metric-count')?.textContent).toBe('100');
+  expect(document.getElementById('analysis-status')?.textContent).toContain('Local results are shown');
+});
+
+it('bounds the PDF reader and leaves no totals when extraction takes too long', async () => {
+  mountApp();
+  const { extractPdfLines } = await import('./pdf/extract-text');
+  vi.mocked(extractPdfLines).mockImplementation(() => new Promise(() => {}));
+  await import('./main');
+  vi.useFakeTimers();
+  selectFictionalPdf();
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(document.getElementById('upload-stage')?.textContent).toContain('Reading this PDF took too long');
+  expect(document.getElementById('upload-spinner')?.hidden).toBe(true);
+  expect(document.getElementById('dashboard')?.hidden).toBe(true);
+  expect(vi.mocked(extractPdfLines).mock.calls[0]?.[1]?.aborted).toBe(true);
 });
