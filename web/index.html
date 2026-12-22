@@ -150,6 +150,11 @@
           <input id="pdf-file" type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" />
           <span>Drop a text PDF, or a scanned image, here</span>
         </label>
+        <div id="upload-progress" class="upload-progress" hidden>
+          <span class="cloud-spinner" id="upload-spinner" aria-hidden="true" hidden></span>
+          <p id="upload-stage" role="status" aria-live="polite" aria-atomic="true"></p>
+          <button type="button" id="cancel-upload" class="button-quiet" hidden>Cancel processing</button>
+        </div>
         <details class="more-samples">
           <summary>More ways to try</summary>
           <div class="actions">

@@ -158,3 +158,46 @@ describe('parseStatementLines', () => {
     expect(validate(schemaTx), JSON.stringify(validate.errors)).toBe(true);
   });
 });
+
+it('extracts a fictional three-page Israeli PDF with RTL rows, refunds, and distinct currencies', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { PDFDocument } = await import('pdf-lib');
+  const { default: fontkit } = await import('@pdf-lib/fontkit');
+  const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  GlobalWorkerOptions.workerSrc = new URL('../../node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs', import.meta.url).href;
+
+  const fixture = await PDFDocument.create();
+  fixture.registerFontkit(fontkit);
+  const font = await fixture.embedFont(await readFile(new URL('../../scripts/fonts/DejaVuSans.ttf', import.meta.url)));
+  const pages = [
+    ['01.11.2026 חנות בדיקה ₪120.50', '02/11/26 חנות ניסוי 30.00 ש״ח'],
+    ['25.00 חנות בדיקה 03/11/26', '04/11/26 חנות ניסוי ₪10.25-'],
+    ['05/11/26 FICTIONAL BOOKS USD 5.00', '06/11/26 חנות בדיקה NIS 12.50'],
+  ];
+  for (const rows of pages) {
+    const page = fixture.addPage();
+    rows.forEach((row, index) => page.drawText(row, { font, x: 60, y: 740 - 22 * index, size: 12 }));
+  }
+  const task = getDocument({ data: await fixture.save() });
+  try {
+    const pdf = await task.promise;
+    expect(pdf.numPages).toBe(3);
+    const rows = [];
+    for (let index = 1; index <= pdf.numPages; index += 1) {
+      const page = await pdf.getPage(index);
+      const text = await page.getTextContent();
+      const items = text.items.filter((item): item is typeof item & PdfTextItem => 'str' in item);
+      rows.push(...parseStatementItems(items));
+    }
+    expect(rows.map(({ date, amount, currency }) => [date, amount, currency])).toEqual([
+      ['2026-11-01', 120.50, 'ILS'],
+      ['2026-11-02', 30, 'ILS'],
+      ['2026-11-03', 25, 'ILS'],
+      ['2026-11-04', -10.25, 'ILS'],
+      ['2026-11-05', 5, 'USD'],
+      ['2026-11-06', 12.50, 'ILS'],
+    ]);
+  } finally {
+    await task.destroy();
+  }
+});

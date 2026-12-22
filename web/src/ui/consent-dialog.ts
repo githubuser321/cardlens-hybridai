@@ -25,6 +25,7 @@ export interface TextConsentOptions {
 }
 
 export interface ImageConsentOptions {
+  signal?: AbortSignal;
   previewUrl: string;
   privacyHref?: string;
 }
@@ -151,6 +152,7 @@ function openDemoTermsDialog(): Promise<boolean> {
 
 function openImageDialog(options: ImageConsentOptions): Promise<boolean> {
   return openDialog({
+    signal: options.signal,
     labelledBy: 'consent-title',
     describedBy: 'consent-body',
     build(dialog, finish) {
@@ -193,11 +195,13 @@ function openImageDialog(options: ImageConsentOptions): Promise<boolean> {
 }
 
 function openDialog(options: {
+  signal?: AbortSignal;
   labelledBy: string;
   describedBy: string;
   build: (dialog: HTMLElement, finish: (value: boolean) => void) => HTMLElement;
   onEscape: (finish: (value: boolean) => void) => void;
 }): Promise<boolean> {
+  if (options.signal?.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const backdrop = document.createElement('div');
@@ -218,10 +222,12 @@ function openDialog(options: {
       settled = true;
       trap.release();
       document.removeEventListener('keydown', onKey);
+      options.signal?.removeEventListener('abort', onAbort);
       backdrop.remove();
       previous?.focus();
       resolve(value);
     };
+    const onAbort = () => finish(false);
     const initial = options.build(dialog, finish);
     const trap = trapFocus(dialog);
     const onKey = (event: KeyboardEvent): void => {
@@ -231,6 +237,7 @@ function openDialog(options: {
       }
     };
     document.addEventListener('keydown', onKey);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     backdrop.addEventListener('click', (event) => {
       if (event.target === backdrop) {
         options.onEscape(finish);

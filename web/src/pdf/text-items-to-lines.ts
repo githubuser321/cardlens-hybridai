@@ -1,6 +1,7 @@
 /** A PDF.js text item, narrowed to the fields line grouping needs. */
 export interface PdfTextItem {
   str: string;
+  dir?: string;
   /** PDF text matrix. Index 5 is the y position in PDF user space. */
   transform?: readonly number[];
   hasEOL?: boolean;
@@ -15,14 +16,17 @@ const Y_TOLERANCE = 2;
 export function textItemsToLines(items: readonly PdfTextItem[]): string[] {
   const lines: string[] = [];
   let buffer = '';
+  let rtl = false;
   let currentY: number | null = null;
 
   const flush = (): void => {
     const line = buffer.trim();
     buffer = '';
     if (line.length > 0) {
-      lines.push(line);
+      // Retain PDF.js's direction hint for rows whose numeric runs were reordered.
+      lines.push(rtl ? `\u200f${line}` : line);
     }
+    rtl = false;
   };
 
   for (const item of items) {
@@ -34,6 +38,7 @@ export function textItemsToLines(items: readonly PdfTextItem[]): string[] {
       currentY = y;
     }
     if (item.str) {
+      rtl ||= item.dir === 'rtl';
       buffer += item.str;
     }
     if (item.hasEOL) {

@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { describe, expect, it } from 'vitest';
 import { analyzeTransactions } from '../analyze/categorize';
@@ -13,7 +12,7 @@ const legacyRoot = new URL('../../node_modules/pdfjs-dist/legacy/build/', import
 const demoPdf = new URL('../../public/demo/demo-statement.pdf', import.meta.url);
 const demoScan = new URL('../../public/demo/demo-statement-scan.jpg', import.meta.url);
 
-GlobalWorkerOptions.workerSrc = pathToFileURL(fileUrl(new URL('pdf.worker.min.mjs', legacyRoot))).href;
+GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', legacyRoot).href;
 
 describe('demo statement fixtures', () => {
   it('parses the fictional October USD demo and redacts the sample header', async () => {
@@ -96,8 +95,4 @@ async function pdfLines(url: URL): Promise<string[]> {
   } finally {
     await task.destroy();
   }
-}
-
-function fileUrl(url: URL): string {
-  return url.pathname;
 }

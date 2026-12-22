@@ -116,7 +116,10 @@ export function parseStatementLine(line: string): ParsedTransaction | null {
   if (!normalized) {
     return null;
   }
+  const logical = line.startsWith('\u200f') ? restoreRtlNumbers(normalized) : normalized;
   const options = uniqueStrings([
+    logical,
+    logical.split(' ').reverse().join(' '),
     normalized,
     normalized.split(' ').reverse().join(' '),
     [...normalized].reverse().join(''),
@@ -181,9 +184,23 @@ function scoreCandidate(line: string, tx: ParsedTransaction): number {
   return score;
 }
 
+/** PDF text extraction can reverse each numeric run while retaining Hebrew words. */
+function restoreRtlNumbers(line: string): string {
+  if (!/[֐-׿]/u.test(line)) return line;
+  const dates = [...line.matchAll(/(?<!\d)\d{1,4}[./-]\d{1,2}[./-]\d{1,4}(?!\d)/g)];
+  const reverse = (text: string) => [...text].reverse().join('');
+  if (dates.some(([date]) => parseDateToken(date)) || !dates.some(([date]) => parseDateToken(reverse(date)))) {
+    return line;
+  }
+  return line.replace(/\d+(?:[.,/-]\d+)+/g, reverse);
+}
+
 function separateTokens(line: string): string {
   const dates: string[] = [];
-  const held = line.replace(/(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})/g, (match) => {
+  const signed = line
+    .replace(/(^|\s)-\s*([₪$€£])(?=\s*\d)/g, '$1$2 -')
+    .replace(/(\d)\s*([₪$€£])\s*([+-])(?=\s|$)/g, '$1$3 $2');
+  const held = signed.replace(/(?<!\d)\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})(?!\d)/g, (match) => {
     const token = `§DATE${dates.length}§`;
     dates.push(match);
     return ` ${token} `;

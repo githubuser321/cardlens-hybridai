@@ -60,6 +60,7 @@ describe('dashboard layout', () => {
 
     expect(document.getElementById('dashboard')?.hidden).toBe(false);
     expect(document.getElementById('metric-total')?.textContent).toMatch(/56\.00/);
+    expect(document.getElementById('summary-heading')?.textContent).toBe('You spent $56.00 on this statement (2 months)');
     expect(document.getElementById('tab-overview')?.getAttribute('aria-selected')).toBe('true');
     expect(document.getElementById('panel-transactions')?.hidden).toBe(true);
     const anomalyText = document.getElementById('anomaly-list')?.textContent ?? '';

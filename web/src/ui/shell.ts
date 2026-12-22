@@ -47,7 +47,7 @@ export interface ComplianceHandle {
   textConsentGranted(): boolean;
   setRemote(remote: { fetched: boolean; value: boolean | null }): void;
   requestTextConsent(preview: string, purpose?: TextConsentPurpose): Promise<boolean>;
-  requestImageConsent(previewUrl: string): Promise<boolean>;
+  requestImageConsent(previewUrl: string, signal?: AbortSignal): Promise<boolean>;
   /** Records the first-run terms acknowledgement. Does not grant cloud consent. */
   acceptFirstRun(): void;
   reload(): void;
@@ -184,12 +184,13 @@ export function mountCompliance(options: {
       paint();
       return granted;
     },
-    async requestImageConsent(previewUrl: string) {
+    async requestImageConsent(previewUrl: string, signal?: AbortSignal) {
       const consent = readConsent(store);
       if (consent.preference === 'never') {
         return false;
       }
-      const granted = await askImageConsent({ previewUrl });
+      const granted = await askImageConsent({ previewUrl, signal });
+      if (signal?.aborted) return false;
       writeConsent(store, recordConsentChoice(readConsent(store), {
         kind: 'cloud-image',
         decision: granted ? 'granted' : 'declined',

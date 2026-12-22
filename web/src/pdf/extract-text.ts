@@ -8,13 +8,23 @@ GlobalWorkerOptions.workerSrc = workerUrl;
  * Extract text from a PDF file in the browser.
  * Returns one array of lines per page. Nothing is uploaded.
  */
-export async function extractPdfLines(file: File): Promise<string[][]> {
+export async function extractPdfLines(file: File, signal?: AbortSignal, onPage?: (page: number, total: number) => void): Promise<string[][]> {
   const data = new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
   const task = getDocument({ data });
+  let destruction: Promise<void> | undefined;
+  const destroy = () => { destruction ??= task.destroy(); return destruction; };
+  const stop = () => { void destroy().catch(() => {}); };
+  signal?.addEventListener('abort', stop, { once: true });
   try {
     const pdf = await task.promise;
+    if (pdf.numPages > 40) {
+      throw new Error('This PDF has too many pages. Try a statement with 40 pages or fewer.');
+    }
     const pages: string[][] = [];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+      signal?.throwIfAborted();
+      onPage?.(pageNumber, pdf.numPages);
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
       const items: PdfTextItem[] = [];
@@ -24,6 +34,7 @@ export async function extractPdfLines(file: File): Promise<string[][]> {
         }
         items.push({
           str: item.str,
+          dir: item.dir,
           hasEOL: item.hasEOL,
           transform: numericTransform(item.transform),
         });
@@ -32,7 +43,8 @@ export async function extractPdfLines(file: File): Promise<string[][]> {
     }
     return pages;
   } finally {
-    await task.destroy();
+    signal?.removeEventListener('abort', stop);
+    await destroy();
   }
 }
 
